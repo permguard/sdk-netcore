@@ -60,6 +60,43 @@ public sealed class EvidenceTests
     }
 
     /// <summary>
+    /// BUG-0355: an empty nonce, profile or evaluation request id is sent as it is on both transports,
+    /// so the plane refuses it over gRPC as over HTTP rather than take it for none and answer unsigned.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyNonceProfileAndRequestIdAreSentOnBothTransports()
+    {
+        var request = new Permguard.EvaluateRequest("z", "l")
+        {
+            Profile = "",
+            RequestNonce = "",
+            Evaluations = [new Evaluation { RequestId = "" }],
+        };
+
+        await using var server = await SigningServer.StartAsync();
+        await using (var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://")))
+        {
+            await grpc.EvaluateAsync(request);
+            var seen = server.Pdp.Seen!;
+            Assert.True(seen.HasRequestNonce && seen.RequestNonce.Length == 0, "gRPC nonce");
+            Assert.True(seen.HasProfile && seen.Profile.Length == 0, "gRPC profile");
+            Assert.True(seen.Evaluations.Single().HasRequestId, "gRPC evaluation request id");
+            await grpc.EvaluateAsync(new Permguard.EvaluateRequest("z", "l") { Evaluations = [new Evaluation()] });
+            seen = server.Pdp.Seen!;
+            Assert.False(seen.HasRequestNonce || seen.HasProfile || seen.Evaluations.Single().HasRequestId,
+                "gRPC: absent stays absent");
+        }
+
+        var handler = new AnsweringHandler("""{"decision":true}""");
+        using var http = new HttpClient(handler);
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await client.EvaluateAsync(request);
+        Assert.Contains("\"request_nonce\":\"\"", handler.Seen, StringComparison.Ordinal);
+        Assert.Contains("\"profile\":\"\"", handler.Seen, StringComparison.Ordinal);
+        Assert.Contains("\"request_id\":\"\"", handler.Seen, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// BUG-0274: the discovery document's version, lifecycle, limits and response signing reach the
     /// caller over both transports.
     /// </summary>
@@ -138,10 +175,12 @@ public sealed class EvidenceTests
     private sealed class SigningPdp : PolicyDecisionPoint.PolicyDecisionPointBase
     {
         internal string? SeenNonce { get; private set; }
+        internal Proto.EvaluateRequest? Seen { get; private set; }
 
         public override Task<Proto.EvaluateResponse> Evaluate(Proto.EvaluateRequest request, ServerCallContext context)
         {
             SeenNonce = request.RequestNonce;
+            Seen = request;
             return Task.FromResult(new Proto.EvaluateResponse
             {
                 Decision = true,

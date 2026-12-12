@@ -71,6 +71,11 @@ public sealed class DataPlaneE2ETests
             var unsigned = await Assert.ThrowsAsync<Refusal>(
                 () => client.EvaluateAsync(Ask("alice") with { RequestNonce = "ZTJlLW5vbmNlLTE2LWJ5dGVz" }));
             Assert.Equal("unauthenticated", unsigned.Code);
+            // An empty nonce is a nonce too, on both transports: the plane refuses it as it refuses
+            // any, never answering it unsigned (BUG-0355).
+            var empty = await Assert.ThrowsAsync<Refusal>(
+                () => client.EvaluateAsync(Ask("alice") with { RequestNonce = "" }));
+            Assert.Equal("unauthenticated", empty.Code);
 
             var configuration = await client.GetConfigurationAsync();
             Assert.False(string.IsNullOrEmpty(configuration.Version), $"{variable}: the version");

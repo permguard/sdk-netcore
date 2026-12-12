@@ -16,7 +16,6 @@ internal static class GrpcMapper
         {
             Zone = source.Zone,
             Ledger = source.Ledger,
-            Profile = source.Profile ?? "",
             Subject = ToProto(source.Subject),
             Resource = ToProto(source.Resource),
             Action = ToProto(source.Action),
@@ -24,8 +23,11 @@ internal static class GrpcMapper
             Principal = ToProto(source.Principal),
             EvaluationsSemantic = ToProto(source.Options?.EvaluationsSemantic ?? EvaluationsSemantic.Unspecified),
             RequestId = source.RequestId ?? "",
-            RequestNonce = source.RequestNonce ?? "",
         };
+        // A set profile or nonce is sent even when empty, as over HTTP: the plane refuses an empty one
+        // rather than take it for none (BUG-0355).
+        if (source.Profile is not null) result.Profile = source.Profile;
+        if (source.RequestNonce is not null) result.RequestNonce = source.RequestNonce;
         AddInputs(result.PartitionInputs, source.PartitionInputs);
         if (source.Evaluations is not null) result.Evaluations.Add(source.Evaluations.Select(ToProto));
         return result;
@@ -39,8 +41,8 @@ internal static class GrpcMapper
             Resource = ToProto(source.Resource),
             Action = ToProto(source.Action),
             Context = ToStruct(source.Context),
-            RequestId = source.RequestId ?? "",
         };
+        if (source.RequestId is not null) result.RequestId = source.RequestId;
         if (source.PartitionInputs is not null)
         {
             result.PartitionInputs = new Proto.PartitionInputs();
