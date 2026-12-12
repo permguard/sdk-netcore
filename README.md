@@ -92,6 +92,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 A deny is not an exception: it is a successful `EvaluateResponse` with `Decision == false`.
 Validation, authorization, availability and server failures throw `Refusal`, with their stable `ErrorClass` and `Code`, and the `HttpStatus` or `GrpcStatus` they came with.
 A call that fails in the client is a `Refusal` too, the same on HTTP and gRPC and in every Permguard SDK: class `unavailable` (`Refusal.Unavailable`) with code `timeout` (`Refusal.Timeout`) when the call's timeout passed, code `unreachable` (`Refusal.Unreachable`) when the data plane could not be reached.
+Could not be reached means it never answered: a refused, reset or closed connection, a name that does not resolve, or a TLS handshake that fails.
 A cancellation of your own `CancellationToken` is not a refusal: it throws `OperationCanceledException`.
 
 Each decision's `Context.Evidence` says how the plane recorded it: its `Mode`, its `Status` and, once recorded, its `RecordId` and `Position`.

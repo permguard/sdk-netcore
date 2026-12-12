@@ -62,7 +62,15 @@ internal sealed class GrpcTransport : ITransport
     /// </summary>
     internal static bool ClientSide(RpcException error) =>
         error.Trailers.GetValue("permguard-error-code") is null &&
-        error.StatusCode is StatusCode.Cancelled or StatusCode.DeadlineExceeded or StatusCode.Unavailable;
+        (error.StatusCode is StatusCode.Cancelled or StatusCode.DeadlineExceeded or StatusCode.Unavailable ||
+         NeverAnswered(error));
+
+    /// <summary>
+    /// A status the client's own HTTP/2 connection failed into, whatever its code: a TLS handshake that
+    /// fails is <c>internal</c> in Grpc.Net.Client, where it is the data plane not reached (BUG-0284).
+    /// </summary>
+    internal static bool NeverAnswered(RpcException error) =>
+        error.Status.DebugException is HttpRequestException or IOException;
 
     private static Refusal ToRefusal(RpcException error) => new(
         error.Trailers.GetValue("permguard-error-class") ?? ClassFor(error.StatusCode),

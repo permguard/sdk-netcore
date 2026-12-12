@@ -153,6 +153,76 @@ public sealed class ClientTests
     }
 
     /// <summary>
+    /// A loopback listener that hands every connection it accepts to <paramref name="serve"/>, until
+    /// disposed.
+    /// </summary>
+    private static System.Net.Sockets.TcpListener Misbehaving(Func<System.Net.Sockets.TcpClient, Task> serve)
+    {
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                System.Net.Sockets.TcpClient connection;
+                try
+                {
+                    connection = await listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(async () =>
+                {
+                    using (connection)
+                    {
+                        try { await serve(connection); } catch (Exception) { /* The client may hang up first. */ }
+                    }
+                });
+            }
+        });
+        return listener;
+    }
+
+    /// <summary>
+    /// BUG-0284: a peer that accepts the connection and closes it, and a TLS call to a port that
+    /// speaks plaintext, never answer the call: the same refusal as a data plane that cannot be
+    /// reached, on both transports.
+    /// </summary>
+    [Fact]
+    public async Task APeerThatClosesOrSpeaksNoTlsIsTheSameRefusalOnBothTransports()
+    {
+        var closing = Misbehaving(_ => Task.CompletedTask);
+        var plaintext = Misbehaving(async connection =>
+        {
+            var stream = connection.GetStream();
+            await stream.ReadAsync(new byte[4096]);
+            await stream.WriteAsync("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+        });
+        try
+        {
+            var closingPort = ((IPEndPoint)closing.LocalEndpoint).Port;
+            var plaintextPort = ((IPEndPoint)plaintext.LocalEndpoint).Port;
+            foreach (var endpoint in new[]
+                     {
+                         $"http://127.0.0.1:{closingPort}", $"grpc://127.0.0.1:{closingPort}",
+                         $"https://127.0.0.1:{plaintextPort}", $"grpcs://127.0.0.1:{plaintextPort}",
+                     })
+            {
+                await using var client = new PdpClient(endpoint, new ClientOptions { Timeout = TimeSpan.FromSeconds(5) });
+                var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request()));
+                Assert.Equal((endpoint, Refusal.Unavailable, Refusal.Unreachable), (endpoint, refusal.ErrorClass, refusal.Code));
+            }
+        }
+        finally
+        {
+            closing.Stop();
+            plaintext.Stop();
+        }
+    }
+
+    /// <summary>
     /// BUG-0306, BUG-0307: a context value follows the server's rule before either transport sends
     /// it: 2^53 crosses, an integer past it is value_unrepresentable, NaN and infinities are
     /// payload_malformed, a typed refusal on HTTP and gRPC alike, never an unhandled exception.

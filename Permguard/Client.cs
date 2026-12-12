@@ -79,12 +79,15 @@ public sealed class Client : IAsyncDisposable
         {
             throw Refusal.TimedOut(error);
         }
-        catch (RpcException error) when (GrpcTransport.ClientSide(error) && error.StatusCode == StatusCode.Unavailable)
+        catch (RpcException error) when (GrpcTransport.ClientSide(error) &&
+                                         (error.StatusCode == StatusCode.Unavailable || GrpcTransport.NeverAnswered(error)))
         {
             throw Refusal.NotReached(error);
         }
-        catch (HttpRequestException error) when (error.InnerException is System.Net.Sockets.SocketException)
+        catch (Exception error) when (error is HttpRequestException or IOException)
         {
+            // An answer the data plane never gave: a refused, reset or closed connection, a name that
+            // does not resolve, a TLS handshake that fails, as gRPC reports them.
             throw Refusal.NotReached(error);
         }
     }
