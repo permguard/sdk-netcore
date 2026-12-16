@@ -10,20 +10,16 @@ public sealed class Refusal : Exception
 {
     /// <summary>
     /// The class of a call that failed in the client, the same on HTTP and gRPC and in every Permguard
-    /// SDK: code <see cref="Timeout"/> when the call's timeout passed, <see cref="Unreachable"/> when
-    /// the data plane could not be reached. A cancellation of the caller's own token is not a refusal.
+    /// SDK: code <see cref="Codes.Timeout"/> when the call's timeout passed, <see cref="Codes.ConnectFailed"/> when
+    /// the server could not be reached. A cancellation of the caller's own token is not a refusal.
     /// </summary>
     public const string Unavailable = "unavailable";
-    /// <summary>The code of a call whose timeout passed in the client.</summary>
-    public const string Timeout = Codes.Timeout;
-    /// <summary>The code of a call whose data plane could not be reached.</summary>
-    public const string Unreachable = "unreachable";
 
-    internal static Refusal TimedOut(Exception cause) => new(Unavailable, Timeout,
+    internal static Refusal TimedOut(Exception cause) => new(Unavailable, Codes.Timeout,
         "the data plane did not answer within the call's timeout",
         grpcStatus: (cause as RpcException)?.StatusCode, innerException: cause);
 
-    internal static Refusal NotReached(Exception cause) => new(Unavailable, Unreachable,
+    internal static Refusal NotReached(Exception cause) => new(Unavailable, Codes.ConnectFailed,
         $"the data plane could not be reached: {cause.Message}",
         grpcStatus: (cause as RpcException)?.StatusCode, innerException: cause);
 

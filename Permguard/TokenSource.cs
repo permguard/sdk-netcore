@@ -39,7 +39,7 @@ internal sealed record Issued(string Token, TokenProfile Profile, ProofKey? Key,
 /// | Credential  | Listener | Token                                                                |
 /// | ----------- | -------- | -------------------------------------------------------------------- |
 /// | Access key  | TLS      | A bearer, no <c>cnf</c>; bound to a key of the client's own when the Authority Plane requires it |
-/// | Access key  | mTLS     | None: it has no certificate to show, <c>tls_client_certificate_required</c> |
+/// | Access key  | mTLS     | None: it has no certificate to show, and the handshake fails          |
 /// | Attestation | TLS      | <c>DPoP</c>, <c>cnf.jkt</c> of the attestation's key, a proof at <c>/token</c> |
 /// | Attestation | mTLS     | <c>Bearer</c>, <c>cnf.x5t#S256</c> of the certificate it showed at <c>/token</c> |
 /// A token is held only once checked to be what was asked (D-231): an access token of the profile asked, bound as
@@ -126,10 +126,8 @@ internal sealed class TokenSource
 
     private TokenProfile ProfileFor(Listener listener) => (credentials, listener) switch
     {
-        (AccessKeyCredentials, Listener.Tls) => bound is null ? TokenProfile.Bearer : TokenProfile.Dpop,
-        (AccessKeyCredentials, _) => throw new Refusal("validation", Codes.TlsClientCertificateRequired,
-            "the listener asks for a client certificate, and this client signs in with an access key: use a " +
-            "certificate or a listener without mutual TLS"),
+        // An access key shows no certificate, so it only ever reaches a TLS listener.
+        (AccessKeyCredentials, _) => bound is null ? TokenProfile.Bearer : TokenProfile.Dpop,
         (_, Listener.Tls) => TokenProfile.Dpop,
         _ => TokenProfile.Certificate,
     };
@@ -146,6 +144,13 @@ internal sealed class TokenSource
     private async Task<Issued> ObtainAsync(TokenProfile profile, Attested? attested, CancellationToken cancellationToken)
     {
         var record = await platform.RecordAsync(cancellationToken).ConfigureAwait(false);
+        var destination = Identifier.Parse(resource);
+        if (destination.Org != record.Platform.Org || destination.Partition != record.Platform.Partition)
+        {
+            // Planes work together only inside one partition: no token is asked toward another.
+            throw Refusal.Usage(
+                $"{resource} is not of the org and partition of {record.Platform}: its Authority Plane gives it no token");
+        }
         var url = record.AuthorityUrl.GetLeftPart(UriPartial.Path).TrimEnd('/') + TokenPath;
         var proofKey = profile == TokenProfile.Dpop ? attested?.ProofKey ?? bound : null;
         var form = new List<KeyValuePair<string, string>>
@@ -182,7 +187,7 @@ internal sealed class TokenSource
             }
             catch (Exception error) when (error is HttpRequestException or IOException)
             {
-                throw new Refusal(Refusal.Unavailable, Refusal.Unreachable,
+                throw new Refusal(Refusal.Unavailable, Codes.ConnectFailed,
                     $"the Authority Plane at {record.AuthorityUrl.GetLeftPart(UriPartial.Authority)} could not be reached: {error.Message}",
                     innerException: error);
             }

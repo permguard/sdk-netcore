@@ -7,16 +7,16 @@ namespace Permguard;
 /// The stable codes of Permguard's contract (<c>contracts/codes.json</c>) a <see cref="Refusal"/> of this SDK
 /// carries in <see cref="Refusal.Code"/>: those the client answers for its own failures, and those of the Authority
 /// Plane and the Data Plane a caller acts on. A code the server answers is passed through as it came, whether or not
-/// it is named here. <see cref="Refusal.Unreachable"/> is the one code that is the SDKs' own (BUG-0284).
+/// it is named here.
 /// </summary>
 public static class Codes
 {
     /// <summary>The client was given what it cannot use: a credential, an environment, an option.</summary>
     public const string Usage = "usage";
+    /// <summary>The server could not be reached: a refused, reset or closed connection, a name that does not resolve, a TLS handshake that fails.</summary>
+    public const string ConnectFailed = "connect_failed";
     /// <summary>The call's timeout passed in the client.</summary>
     public const string Timeout = "timeout";
-    /// <summary>The listener asks for a client certificate, and the client signs in with an access key or a token.</summary>
-    public const string TlsClientCertificateRequired = "tls_client_certificate_required";
     /// <summary>A server answered something that is not the document or token answer its contract gives.</summary>
     public const string MalformedResponse = "malformed_response";
     /// <summary>An identifier, a reference or a resource that is not in its canonical form.</summary>

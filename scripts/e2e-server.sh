@@ -14,6 +14,10 @@
 # directory PERMGUARD_BIN names, where `permguard-all-in-one` and `permguard` were built from it.
 # PERMGUARD_SOURCE, a checkout of Permguard, is read instead of GitHub for the configurations.
 # E2E_PORT_OFFSET moves every port when another server holds them; the mTLS server's are 200 above.
+#
+# The three steps run apart too, for a caller that runs the servers itself: `configure <directory>`
+# writes `<directory>/tls/config.yml` and `<directory>/mtls/config.yml`, each server is started from its
+# own directory with `permguard-all-in-one config.yml`, and `prepare <directory>` does the rest.
 set -euo pipefail
 
 if [[ "${1:-}" == "stop" ]]; then
@@ -23,6 +27,11 @@ if [[ "${1:-}" == "stop" ]]; then
   exit 0
 fi
 
+step=all
+if [[ "${1:-}" == "configure" || "${1:-}" == "prepare" ]]; then
+  step="$1"
+  shift
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
 work="${1:-$(mktemp -d)}"
@@ -67,8 +76,8 @@ permit (
 );
 CEDAR
 
-# Starts the server of `config` in `$work/$name`, its ports moved by `shift`, and prepares it.
-serve() {
+# Writes the configuration of `config` in `$work/$name`, its ports moved by `shift`.
+configure() {
   local name="$1" config="$2" shift="$3"
   local dir="$work/$name"
   mkdir -p "$dir/ws" "$dir/home"
@@ -76,16 +85,27 @@ serve() {
   for port in 5443 5444 5445 6443 7443 8443 9443 10443 11443; do
     perl -pi -e "s/:${port}\b/:$((port + shift))/g" "$dir/config.yml"
   done
+}
+
+# Starts the server of `$work/$name`.
+start() {
+  local dir="$work/$1"
+  (cd "$dir" && exec "$bin/permguard-all-in-one" "$dir/config.yml" > "$dir/server.log" 2>&1) &
+  echo $! > "$dir/server.pid"
+}
+
+# Waits for the server of `$work/$name`, its ports moved by `shift`, and prepares it.
+prepare() {
+  local name="$1" shift="$2"
+  local dir="$work/$name"
   local volume tls platform control data
   volume="$(sed -n 's/^working_dir: *//p' "$dir/config.yml")"
   tls="$dir/$volume/tls"
   platform="https://localhost:$((11443 + shift))"
   control="https://127.0.0.1:$((6443 + shift))"
   data="https://127.0.0.1:$((7443 + shift))"
-  (cd "$dir" && exec "$bin/permguard-all-in-one" "$dir/config.yml" > "$dir/server.log" 2>&1) &
-  echo $! > "$dir/server.pid"
   for _ in $(seq 1 120); do
-    if ! kill -0 "$(cat "$dir/server.pid")" 2>/dev/null; then
+    if [[ -f "$dir/server.pid" ]] && ! kill -0 "$(cat "$dir/server.pid")" 2>/dev/null; then
       echo "the ${name} server stopped; its log:" >&2
       tail -20 "$dir/server.log" >&2
       exit 1
@@ -127,12 +147,18 @@ serve() {
   pg developer -w "$dir/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
   pg developer -w "$dir/ws" apply -m "e2e policies" > /dev/null
 
-  # Served once the Data Plane mirrored the ledger: alice's read is permitted.
+  # Served once the Data Plane mirrored the ledger: alice's read is permitted. An mTLS listener admits no
+  # caller without a token: the developer's, bound to its certificate, shown on the same connection.
   local request='{"zone":"e2e","ledger":"policies","subject":{"type":"User","id":"alice"},"action":{"name":"read"},"resource":{"type":"Document","id":"d"}}'
+  local authorization=()
+  if [[ "$name" == mtls ]]; then
+    pg developer authority token --resource "$domain/data-plane/local" --out "$dir/developer.token" > /dev/null
+    authorization=(-H "authorization: Bearer $(cat "$dir/developer.token")")
+  fi
   for _ in $(seq 1 120); do
     if curl -fsS --cacert "$tls/ca.pem" --cert "$tls/developer.pem" --key "$tls/developer.key" -X POST \
-      "$data/access/v1/evaluation" -H 'content-type: application/json' -d "$request" 2>/dev/null \
-      | grep -q '"decision":true'; then
+      "$data/access/v1/evaluation" -H 'content-type: application/json' ${authorization[@]+"${authorization[@]}"} \
+      -d "$request" 2>/dev/null | grep -q '"decision":true'; then
       printf '"%s": {"platform": "%s", "data": "%s", "ca": "%s", "certificate": "%s", "key": "%s", "secret_key_file": "%s"}' \
         "$name" "$platform" "127.0.0.1:$((7443 + shift))" "$tls/ca.pem" "$tls/developer.pem" "$tls/developer.key" \
         "$dir/sdk.key"
@@ -145,7 +171,18 @@ serve() {
   exit 1
 }
 
-tls_entry="$(serve tls config.local-tls.yml "$offset")"
-mtls_entry="$(serve mtls config.local-mtls.yml "$((offset + 200))")"
+if [[ "$step" != prepare ]]; then
+  configure tls config.local-tls.yml "$offset"
+  configure mtls config.local-mtls.yml "$((offset + 200))"
+fi
+if [[ "$step" == configure ]]; then
+  exit 0
+fi
+if [[ "$step" == all ]]; then
+  start tls
+  start mtls
+fi
+tls_entry="$(prepare tls "$offset")"
+mtls_entry="$(prepare mtls "$((offset + 200))")"
 printf '{"resource": "%s", %s, %s}\n' "$domain/data-plane/local" "$tls_entry" "$mtls_entry" > "$work/e2e.json"
 echo "$work"

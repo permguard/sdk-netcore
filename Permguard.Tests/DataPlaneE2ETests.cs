@@ -137,6 +137,6 @@ public sealed class DataPlaneE2ETests
 
         await using var keyOnMtls = ClientOf("https", mtls, resource, Credentials.FromSecretKeyFile(mtls.SecretKeyFile));
         var refusal = await Assert.ThrowsAsync<Refusal>(() => keyOnMtls.EvaluateAsync(Ask("alice")));
-        Assert.Equal((Refusal.Unavailable, Refusal.Unreachable), (refusal.ErrorClass, refusal.Code));
+        Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
     }
 }

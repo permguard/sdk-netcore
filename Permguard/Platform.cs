@@ -88,7 +88,7 @@ internal sealed class PlatformPlane
         }
         catch (Exception error) when (error is HttpRequestException or IOException)
         {
-            throw new Refusal(Refusal.Unavailable, Refusal.Unreachable, $"{this} could not be reached: {error.Message}",
+            throw new Refusal(Refusal.Unavailable, Codes.ConnectFailed, $"{this} could not be reached: {error.Message}",
                 innerException: error);
         }
         using var response = answered;

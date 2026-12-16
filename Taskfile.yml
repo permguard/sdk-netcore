@@ -28,6 +28,11 @@ tasks:
       - dotnet restore SamplePermguard.sln
       - dotnet test SamplePermguard.sln --no-restore --configuration Release -m:1
 
+  check:contract:
+    desc: Check that pdp.proto and contracts/ are the contract of the Permguard PERMGUARD_CONTRACT pins.
+    cmds:
+      - bash scripts/check-contract.sh Permguard/Grpc/pdp.proto
+
   pack:
     desc: Build the NuGet and symbol packages locally.
     cmds:

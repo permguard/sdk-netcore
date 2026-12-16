@@ -254,7 +254,7 @@ public sealed class CredentialTests : IDisposable
             {
                 await using var client = ClientOf(fake, scheme, credentials, expect: true);
                 var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
-                Assert.Equal((Refusal.Unavailable, Refusal.Unreachable), (refusal.ErrorClass, refusal.Code));
+                Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
             }
             Assert.Empty(fake.Calls);
         }

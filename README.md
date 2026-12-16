@@ -91,7 +91,8 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 
 A deny is not an exception: it is a successful `EvaluateResponse` with `Decision == false`.
 Validation, authorization, availability and server failures throw `Refusal`, with their stable `ErrorClass` and `Code`, and the `HttpStatus` or `GrpcStatus` they came with.
-A call that fails in the client is a `Refusal` too, the same on HTTP and gRPC and in every Permguard SDK: class `unavailable` (`Refusal.Unavailable`) with code `timeout` (`Refusal.Timeout`) when the call's timeout passed, code `unreachable` (`Refusal.Unreachable`) when the data plane could not be reached.
+A call that fails in the client is a `Refusal` too, the same on HTTP and gRPC and in every Permguard SDK: class `unavailable` (`Refusal.Unavailable`) with code `timeout` (`Codes.Timeout`) when the call's timeout passed, code `connect_failed` (`Codes.ConnectFailed`) when the server could not be reached.
+Every code the SDK answers with is one of Permguard's stable codes (`contracts/codes.json`); `Codes` names those the SDK answers itself and those of the Authority Plane and the Data Plane a caller acts on.
 Could not be reached means it never answered: a refused, reset or closed connection, a name that does not resolve, or a TLS handshake that fails.
 A cancellation of your own `CancellationToken` is not a refusal: it throws `OperationCanceledException`.
 
@@ -168,48 +169,104 @@ Each evaluation inherits what it does not set from the request.
 | `grpcs://` | `permguard.data.v1.PolicyDecisionPoint` on TLS |
 
 ```csharp
-await using var client = new Client("https://pdp.example.com", new ClientOptions
+await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
 {
+    Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    Credentials = Credentials.FromEnv(),
     Timeout = TimeSpan.FromSeconds(5),
-    Headers = new Dictionary<string, string> { ["authorization"] = $"Bearer {token}" },
 });
 
 var configuration = await client.GetConfigurationAsync();
 ```
 
-| Option               | Sets                                               |
-| -------------------- | -------------------------------------------------- |
-| `Timeout`            | the timeout of every call, five seconds by default |
-| `Headers`            | static headers, also sent as gRPC metadata         |
-| `HttpClient`         | the `HttpClient` used for HTTP                     |
-| `GrpcChannelOptions` | the channel options used for gRPC                  |
+| Option               | Sets                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `Resource`           | the identifier of the Data Plane asked: every token is asked for it; required with a credential              |
+| `Credentials`        | the one credential the client signs in with, see below; none for a development Data Plane that asks none     |
+| `PlatformEndpoint`   | the Platform Plane's address, `PERMGUARD_PLATFORM_ENDPOINT` when not set                                     |
+| `CaFile`             | the authorities the servers' certificates are checked against, `PERMGUARD_TLS_CA_FILE` when not set          |
+| `ExpectIdentifier`   | the Data Plane must also show `Resource` as its certificate's URI SAN                                        |
+| `Timeout`            | the timeout of every call, the token it may need included, five seconds by default                           |
+| `Headers`            | static headers, also sent as gRPC metadata; never `authorization` or `dpop`, the credential's                |
+| `HttpClient`         | the `HttpClient` used for HTTP, when the client makes no TLS handshake of its own                            |
+| `GrpcChannelOptions` | the channel options used for gRPC; the client sets their handler when it makes the TLS handshake itself      |
 
 Every call also takes a `CancellationToken`.
 `GetConfigurationAsync` reads the data plane's discovery document.
 
 ## Credentials
 
-In production a data plane admits a call only with an access token of its cluster's Authority Plane, issued to a service account whose scopes include `decision.evaluate` on that data plane.
-Obtain one with the account's access key and secret key, then send it on every call as `authorization: Bearer <token>`, with the header option above.
+The client reads its credential from files, gets its token itself and renews it before it expires.
+It asks the token for the one Data Plane the caller names, `Resource`, at the Authority Plane the Platform Plane names, read at `PlatformEndpoint` once and again every five minutes, and kept while the Platform Plane cannot be reached.
 
-```sh
-curl -s -u "$PERMGUARD_ACCESS_KEY:$PERMGUARD_SECRET_KEY" \
-  -d grant_type=client_credentials \
-  https://permguard.example:8443/authority/v1/token | jq -r .access_token
+| Credential                         | Environment                                         | In code                                       |
+| ---------------------------------- | --------------------------------------------------- | --------------------------------------------- |
+| An access key                      | `PERMGUARD_SECRET_KEY_FILE`                         | `Credentials.FromSecretKeyFile(path)`         |
+| A certificate and its key          | `PERMGUARD_TLS_CERT_FILE`, `PERMGUARD_TLS_KEY_FILE` | `Credentials.FromFiles(certificate, key)`     |
+| An X.509-SVID of SPIFFE            | `SPIFFE_ENDPOINT_SOCKET`, `PERMGUARD_SPIFFE_ID`     | `Credentials.FromSpiffe(socket, spiffeId)`    |
+| A token obtained elsewhere         |                                                     | `Credentials.FromToken(token)`                |
+
+`Credentials.FromEnv()` takes the one credential the environment names, and refuses none or more than one with `usage`.
+The key file is the one `permguard authority keys create` wrote; a private key or a key file others may read is refused.
+`PERMGUARD_SPIFFE_ID` names the SVID to take when the Workload API gives several.
+
+```csharp
+// PERMGUARD_PLATFORM_ENDPOINT=https://platform.acme.com:11443
+// PERMGUARD_TLS_CERT_FILE=/etc/orders/permguard/orders.pem
+// PERMGUARD_TLS_KEY_FILE=/etc/orders/permguard/orders.key
+await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
+{
+    Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    Credentials = Credentials.FromEnv(),
+});
 ```
 
-A token lasts an hour unless asked shorter: obtain another before it expires.
-The development configurations Permguard ships grant `decision.evaluate` to everybody, so the quick start needs no token.
-See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane) for service accounts, their scopes and keys.
+| Credential               | TLS listener                                                 | mTLS listener                                            |
+| ------------------------ | ------------------------------------------------------------ | -------------------------------------------------------- |
+| Certificate or SVID      | a `DPoP` token bound to its key, with a proof on every call  | a `Bearer` token bound to the certificate, shown with it |
+| Access key               | a `Bearer` token                                             | none: the handshake fails, `connect_failed`              |
+| Token obtained elsewhere | sent as `Bearer`, never renewed                              | none                                                     |
+
+A certificate or an SVID is always offered on the wire, and the client learns the listener's profile from a handshake of its own: a listener that asks for a client certificate runs mTLS.
+A token is renewed when a third of its lifetime is left, never past the certificate's end; while the Authority Plane cannot give another, the one held serves until it expires.
+A token is held only when it is the one asked: of the profile asked, bound to the key or certificate asked, for `Resource`, from the issuer the Platform Plane publishes.
+On `use_dpop_nonce` the client signs its proof again with the listener's nonce, once.
+When the Authority Plane binds every token, as under `regulated`, an access key binds a key the client generates and keeps in memory.
+When the certificate or the SVID rotates, the client asks a new token and opens new connections with it.
+A credential is presented only over TLS: an `http://` or `grpc://` endpoint with a credential is refused.
+
+The servers are trusted by their DNS name, under the system's authorities or those of `CaFile`.
+With `ExpectIdentifier` the Data Plane must also show `Resource` as its certificate's URI SAN, so a decision is proved to come from that Plane.
+
+## Identifiers, references and selectors
+
+`Identifier`, `IdentifierPrefix` and `Reference` read and write Permguard's workload identifiers, their prefixes and the references to what a Plane holds, in their one canonical form; `PlaneResource` and `Selector` the resources and selectors of a token's `authorization_details`.
+A Control or Data Plane's zone and ledger are always in the native resource profile, `profile/native`: another profile, `profile/*`, or none where a zone follows is refused, `invalid_argument` for a reference or a resource and `invalid_selector` for a selector.
+
+```csharp
+var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/control-plane/billing");
+var ledger = Reference.Of(billing, "application", "delivery", "release-pipeline", "main");
+// permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main
+var selector = Selector.Native("data", "application");
+// plane/data/tenant/application/profile/native/*
+var covered = selector.Covers(PlaneResource.OfZone("data", "application", "0198f2aa-0000-7000-8000-000000000010"));
+```
+
+They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `selectors.json`, as every Permguard SDK does.
 
 ## Compatibility
 
 This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor version.
 
-The contract this release carries is the `pdp.proto` of Permguard `v0.1.34`, the tag [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names: CI fails when the copy in `Permguard/Grpc` differs from it, and runs the tests against a data plane of that release over HTTP and gRPC.
+The contract this release carries is the one of the Permguard commit [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names: its `pdp.proto`, its stable codes and its shared vectors of identifiers and selectors, under [contracts](contracts).
+CI fails when a copy differs from it, and runs the tests against that Permguard, over TLS and mutual TLS, with every credential.
 It covers the decision interface: a request may ask for a signed response with `RequestNonce`, and the answer carries the plane's `Attestation` and each decision's `Context.Evidence`; the discovery document carries the version, lifecycle, limits and response signing.
 The temporal interface, `permguard.api.pdp.temporal.v1alpha1`, is not covered by this SDK.
+
+Permguard's listeners speak TLS 1.3.
+On macOS, .NET 8's TLS stops at TLS 1.2: run on .NET 10 or newer with `DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK=1`, which gives .NET Apple's Network framework and TLS 1.3.
+An attestation key is EC P-256, P-384 or RSA: .NET signs no Ed25519 key, so an Ed25519 attestation is refused.
 
 ## Develop
 
@@ -219,9 +276,10 @@ dotnet test SamplePermguard.sln --configuration Release -m:1
 dotnet pack Permguard/Permguard.csproj --configuration Release
 ```
 
-The tests host an in-process gRPC data plane, so they need the ASP.NET Core 8 runtime (`Microsoft.AspNetCore.App` 8.x) beside the .NET 8 SDK; on a machine with only a newer runtime, `DOTNET_ROLL_FORWARD=Major` runs them on it.
-`Permguard/Grpc/pdp.proto` is the canonical contract of the Permguard release `PERMGUARD_CONTRACT` names, with the C# namespace option added; `bash scripts/check-contract.sh Permguard/Grpc/pdp.proto` checks it.
-`bash scripts/e2e-server.sh` starts that release with a ledger the end-to-end test asks (`E2E_HTTP=http://127.0.0.1:7443 E2E_GRPC=grpc://127.0.0.1:7443 dotnet test Permguard.Tests/Permguard.Tests.csproj --filter Category=E2E`); without those variables the test is skipped, and `E2E_PORT_OFFSET` moves the server's ports when another server holds them.
+The tests host in-process gRPC and HTTPS servers, a fake Platform, Authority and Data Plane among them, so they need the ASP.NET Core 8 runtime (`Microsoft.AspNetCore.App` 8.x) beside the .NET 8 SDK; on a machine with only a newer runtime, `DOTNET_ROLL_FORWARD=Major` runs them on it.
+`Permguard/Grpc/pdp.proto` is the canonical contract of the Permguard `PERMGUARD_CONTRACT` names, with the C# namespace option added, and `contracts/` holds its stable codes and shared vectors; `bash scripts/check-contract.sh Permguard/Grpc/pdp.proto` checks them, from GitHub or, with `PERMGUARD_SOURCE` naming a Permguard checkout, from its history.
+`bash scripts/e2e-server.sh` starts that Permguard twice, over TLS and over mutual TLS, each serving a ledger the end-to-end tests ask, and prints the directory it works in (`E2E_DIR=<directory> dotnet test Permguard.Tests/Permguard.Tests.csproj --filter Category=E2E`); without `E2E_DIR` the tests are skipped, and `E2E_PORT_OFFSET` moves the servers' ports when another server holds them.
+A pin that is a commit has no release to download: `PERMGUARD_BIN` names the directory of `permguard-all-in-one` and `permguard` built from it, as CI builds them.
 The project's version is a placeholder, `0.0.0`: a release takes its version from its tag, so the version to install is the latest on NuGet.
 
 The NuGet package includes `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md` and this README.

@@ -136,7 +136,7 @@ public sealed class ClientTests
         foreach (var client in new[] { http, grpc })
         {
             var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request() with { Ledger = "silent" }));
-            Assert.Equal((Refusal.Unavailable, Refusal.Timeout), (refusal.ErrorClass, refusal.Code));
+            Assert.Equal((Refusal.Unavailable, Codes.Timeout), (refusal.ErrorClass, refusal.Code));
 
             using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -148,7 +148,7 @@ public sealed class ClientTests
         {
             await using var client = new PdpClient(endpoint, new ClientOptions { Timeout = TimeSpan.FromSeconds(3) });
             var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request()));
-            Assert.Equal((Refusal.Unavailable, Refusal.Unreachable), (refusal.ErrorClass, refusal.Code));
+            Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
         }
     }
 
@@ -212,7 +212,7 @@ public sealed class ClientTests
             {
                 await using var client = new PdpClient(endpoint, new ClientOptions { Timeout = TimeSpan.FromSeconds(5) });
                 var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request()));
-                Assert.Equal((endpoint, Refusal.Unavailable, Refusal.Unreachable), (endpoint, refusal.ErrorClass, refusal.Code));
+                Assert.Equal((endpoint, Refusal.Unavailable, Codes.ConnectFailed), (endpoint, refusal.ErrorClass, refusal.Code));
             }
         }
         finally

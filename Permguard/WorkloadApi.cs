@@ -72,7 +72,7 @@ internal sealed class WorkloadApi
         }
         catch (RpcException error)
         {
-            throw new Refusal(Refusal.Unavailable, Refusal.Unreachable,
+            throw new Refusal(Refusal.Unavailable, Codes.ConnectFailed,
                 $"{this}: the Workload API did not answer: {error.Status.Detail}", grpcStatus: error.StatusCode,
                 innerException: error);
         }
