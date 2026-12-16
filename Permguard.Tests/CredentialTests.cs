@@ -358,8 +358,9 @@ public sealed class CredentialTests : IDisposable
         var (open, openKey) = pki.Attestation("open", [Developer]);
         File.SetUnixFileMode(openKey, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
         Assert.Contains("chmod 600", Assert.Throws<Refusal>(() => Credentials.FromFiles(open, openKey)).Detail);
-        File.SetUnixFileMode(SecretKeyFile(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
-        Assert.Contains("chmod 600", Assert.Throws<Refusal>(() => Credentials.FromSecretKeyFile(SecretKeyFile())).Detail);
+        var readable = SecretKeyFile();
+        File.SetUnixFileMode(readable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
+        Assert.Contains("chmod 600", Assert.Throws<Refusal>(() => Credentials.FromSecretKeyFile(readable)).Detail);
     }
 
     /// <summary>

@@ -69,7 +69,7 @@ internal sealed class Attested
         {
             leaf = X509Certificate2.CreateFromPem(certificates[0].ExportCertificatePem(), keyPem);
         }
-        catch (CryptographicException error)
+        catch (Exception error) when (error is CryptographicException or ArgumentException)
         {
             throw Refusal.Usage($"{source}: the key does not read, or is not the certificate's: {error.Message}", error);
         }
