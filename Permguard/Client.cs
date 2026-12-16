@@ -12,7 +12,6 @@ namespace Permguard;
 /// </summary>
 public sealed class Client : IAsyncDisposable
 {
-    internal const string CaFileVariable = "PERMGUARD_TLS_CA_FILE";
     private readonly ITransport transport;
     private readonly TimeSpan timeout;
 
@@ -53,10 +52,12 @@ public sealed class Client : IAsyncDisposable
     /// </summary>
     private static Caller CallerOf(Uri endpoint, bool tls, ClientOptions options)
     {
-        var given = options.HttpClient is not null || options.GrpcChannelOptions?.HttpHandler is not null ||
-                    options.GrpcChannelOptions?.HttpClient is not null;
-        // A client or handler given carries its own trust: the environment's CA file is the SDK's connections'.
-        var trust = new TlsTrust(options.CaFile ?? (given ? null : Variable(CaFileVariable)));
+        if (options.GrpcChannelOptions?.HttpHandler is not null || options.GrpcChannelOptions?.HttpClient is not null)
+        {
+            throw Refusal.Usage(
+                "the client makes every connection itself, to show its attestation and check the server: give no HttpHandler or HttpClient in GrpcChannelOptions");
+        }
+        var trust = new TlsTrust(options.CaFile);
         string? resource = null;
         if (options.Resource is not null)
         {
@@ -125,7 +126,8 @@ public sealed class Client : IAsyncDisposable
     /// <summary>
     /// Runs a call within the client's timeout, the token it may need included. A call that fails in the client is
     /// one refusal on both transports (BUG-0284): its timeout passed, <c>unavailable</c>/<c>timeout</c>; its data
-    /// plane not reached, <c>unavailable</c>/<c>unreachable</c>. The caller's own cancellation stays an
+    /// plane not reached, <c>unavailable</c>/<c>connect_failed</c>; a server reached that is not the Data Plane
+    /// expected, <c>conflict</c>/<c>identity_mismatch</c>. The caller's own cancellation stays an
     /// <see cref="OperationCanceledException"/>.
     /// </summary>
     private async Task<T> Bounded<T>(
@@ -136,6 +138,10 @@ public sealed class Client : IAsyncDisposable
         try
         {
             return await call(DateTime.UtcNow.Add(timeout), timeoutSource.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (Refusal.Mismatched(error) is not null)
+        {
+            throw Refusal.Mismatched(error)!;
         }
         catch (Exception error) when (cancellationToken.IsCancellationRequested &&
                                       error is OperationCanceledException or RpcException)

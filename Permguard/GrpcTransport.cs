@@ -23,11 +23,6 @@ internal sealed class GrpcTransport : ITransport
             throw new ArgumentException(
                 "gRPC Permguard endpoint must not contain credentials, a path, query, or fragment.");
         var given = options.GrpcChannelOptions;
-        if (given is not null && (given.HttpHandler is not null || given.HttpClient is not null) && caller.OwnsHandshake)
-        {
-            throw Refusal.Usage(
-                "the client makes the TLS handshake itself to show an attestation or check the server: give no HttpHandler or HttpClient in GrpcChannelOptions");
-        }
 
         var scheme = endpoint.Scheme.Equals("grpcs", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
         var address = new Uri($"{scheme}://{endpoint.Authority}");
@@ -38,7 +33,7 @@ internal sealed class GrpcTransport : ITransport
         channels = new Rotating<GrpcChannel>(attested =>
         {
             var channelOptions = given ?? new GrpcChannelOptions();
-            if (scheme == "https" && caller.OwnsHandshake) channelOptions.HttpHandler = caller.Handler(attested);
+            channelOptions.HttpHandler = caller.Handler(attested);
             return GrpcChannel.ForAddress(address, channelOptions);
         }, options.Timeout);
     }

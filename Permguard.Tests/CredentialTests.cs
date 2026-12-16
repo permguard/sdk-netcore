@@ -254,10 +254,31 @@ public sealed class CredentialTests : IDisposable
             {
                 await using var client = ClientOf(fake, scheme, credentials, expect: true);
                 var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
-                Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
+                Assert.Equal((Refusal.Conflict, Codes.IdentityMismatch), (refusal.ErrorClass, refusal.Code));
             }
             Assert.Empty(fake.Calls);
         }
+    }
+
+    /// <summary>
+    /// An access key or a given token toward a listener that asks for a client certificate is refused
+    /// <c>tls_client_certificate_required</c>, as in every Permguard SDK, before anything is sent.
+    /// </summary>
+    [Fact]
+    public async Task AnAccessKeyOrATokenTowardAnMtlsListenerIsRefusedBeforeAnythingIsSent()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: true);
+        var given = $"{Base64Url.Encode("""{"alg":"EdDSA","typ":"at+jwt"}"""u8)}.{Base64Url.Encode(Encoding.UTF8.GetBytes($$"""{"aud":"{{FakePermguard.Resource}}"}"""))}.c2ln";
+        foreach (var credentials in new[] { Credentials.FromSecretKeyFile(SecretKeyFile()), Credentials.FromToken(given) })
+        {
+            foreach (var scheme in new[] { "https", "grpcs" })
+            {
+                await using var client = ClientOf(fake, scheme, credentials);
+                var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+                Assert.Equal(("validation", Codes.TlsClientCertificateRequired), (refusal.ErrorClass, refusal.Code));
+            }
+        }
+        Assert.Empty(fake.Calls);
     }
 
     /// <summary>A token given is sent as it is, a bearer; one bound to a key, or for another destination, is refused.</summary>
@@ -417,14 +438,10 @@ public sealed class CredentialTests : IDisposable
             Credentials = credentials,
             PlatformEndpoint = "http://localhost:11443",
         })).Code);
-        var (certificate, key) = pki.Attestation("developer", [Developer]);
-        using var http = new HttpClient();
-        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("https://127.0.0.1:7443", new ClientOptions
+        // The client makes every connection itself: a gRPC handler of the caller's is refused.
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("grpcs://127.0.0.1:7443", new ClientOptions
         {
-            Resource = FakePermguard.Resource,
-            Credentials = Credentials.FromFiles(certificate, key),
-            PlatformEndpoint = "https://localhost:11443",
-            HttpClient = http,
+            GrpcChannelOptions = new Grpc.Net.Client.GrpcChannelOptions { HttpHandler = new SocketsHttpHandler() },
         })).Code);
     }
 

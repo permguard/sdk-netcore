@@ -50,7 +50,7 @@ public sealed class EvidenceTests
         var handler = new AnsweringHandler(
             """{"decision":true,"context":{"id":"d-1","evidence":{"mode":"required","status":"recorded","record_id":"rec-1","position":{"host_id":"h","run":"r","sequence":"7"}}},"attestation":{"protected":"p","payload":"b","signature":"s"}}""");
         using var http = new HttpClient(handler);
-        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
         var fromHttp = await client.EvaluateAsync(request);
         Assert.Contains($"\"request_nonce\":\"{Nonce}\"", handler.Seen, StringComparison.Ordinal);
         Assert.Equal(ExpectedEvidence, fromHttp.Context?.Evidence);
@@ -89,7 +89,7 @@ public sealed class EvidenceTests
 
         var handler = new AnsweringHandler("""{"decision":true}""");
         using var http = new HttpClient(handler);
-        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
         await client.EvaluateAsync(request);
         Assert.Contains("\"request_nonce\":\"\"", handler.Seen, StringComparison.Ordinal);
         Assert.Contains("\"profile\":\"\"", handler.Seen, StringComparison.Ordinal);
@@ -108,7 +108,7 @@ public sealed class EvidenceTests
         var handler = new AnsweringHandler(
             """{"interface":"permguard.api.pdp.native.v1","pdp":"permguard","endpoints":{"evaluation":"/access/v1/evaluation","evaluations":"/access/v1/evaluations"},"capabilities":["http"],"store_scope":{"in":"request","zone":"zone","ledger":"ledger","profile":"profile"},"version":"0.1.33","component":"data-plane","state":"serving","stage":"v1","limits":{"max_evaluations":64},"response_signing":{"state":"optional","validity_seconds":300,"clock_skew_seconds":30}}""");
         using var http = new HttpClient(handler);
-        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
 
         foreach (var held in new[] { await grpc.GetConfigurationAsync(), await client.GetConfigurationAsync() })
         {

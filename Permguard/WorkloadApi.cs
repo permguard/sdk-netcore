@@ -80,7 +80,7 @@ internal sealed class WorkloadApi
             ? answer.Svids.Count == 1
                 ? answer.Svids[0]
                 : throw Refusal.Usage(
-                    $"{this}: it gives {answer.Svids.Count} SVIDs: name the one to take (PERMGUARD_SPIFFE_ID)")
+                    $"{this}: it gives {answer.Svids.Count} SVIDs: name the one to take with Credentials.FromSpiffe(socket, spiffeId)")
             : answer.Svids.FirstOrDefault(svid => svid.SpiffeId == id)
               ?? throw Refusal.Usage($"{this}: it gives no SVID of that SPIFFE ID");
         var attested = Attested.FromSvid(Certificates(chosen.X509Svid.ToByteArray()), chosen.X509SvidKey.ToByteArray(),
@@ -93,10 +93,12 @@ internal sealed class WorkloadApi
     private GrpcChannel Channel()
     {
         if (socket.StartsWith("tcp://", StringComparison.Ordinal))
-            return GrpcChannel.ForAddress($"http://{socket["tcp://".Length..]}");
+            return GrpcChannel.ForAddress($"http://{socket["tcp://".Length..]}",
+                new GrpcChannelOptions { HttpHandler = new SocketsHttpHandler { UseProxy = false } });
         var path = socket["unix://".Length..];
         var handler = new SocketsHttpHandler
         {
+            UseProxy = false,
             ConnectCallback = async (_, cancellationToken) =>
             {
                 var unix = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);

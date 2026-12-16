@@ -28,7 +28,7 @@ public sealed class ClientTests
         using var http = new HttpClient(handler);
         await using var client = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = http,
+            TestHttpClient = http,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
 
@@ -89,7 +89,7 @@ public sealed class ClientTests
         using var http = new HttpClient(handler);
         await using var client = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = http,
+            TestHttpClient = http,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
 
@@ -131,7 +131,7 @@ public sealed class ClientTests
         await using var server = await GrpcServer.StartAsync();
         using var silentHttp = new HttpClient(new SilentHandler());
         var quick = TimeSpan.FromMilliseconds(300);
-        await using var http = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = silentHttp, Timeout = quick });
+        await using var http = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = silentHttp, Timeout = quick });
         await using var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://"), new ClientOptions { Timeout = quick });
         foreach (var client in new[] { http, grpc })
         {
@@ -235,7 +235,7 @@ public sealed class ClientTests
         using var stubbed = new HttpClient(handler);
         await using var http = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = stubbed,
+            TestHttpClient = stubbed,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
         await using var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://"));

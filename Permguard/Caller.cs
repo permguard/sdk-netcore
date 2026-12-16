@@ -19,6 +19,8 @@ internal sealed class Caller
     private readonly TokenSource? tokens;
     private readonly SemaphoreSlim gate = new(1, 1);
     private (string Digest, Listener Listener)? probed;
+    /// <summary>The profile of the listener a credential without a certificate reached, once probed.</summary>
+    private Listener? reached;
 
     internal Caller(Uri endpoint, Credentials? credentials, TokenSource? tokens, TlsTrust trust, string? expected)
     {
@@ -36,15 +38,13 @@ internal sealed class Caller
     /// <summary>The identifier the server must show as its URI SAN, when the caller asked it to be checked.</summary>
     internal string? Expected { get; }
 
-    /// <summary>Whether the SDK makes the handshake itself: a client or handler the caller gave could not.</summary>
-    internal bool OwnsHandshake => Trust.Custom || Expected is not null || credentials is AttestationCredentials;
-
     /// <summary>A handler whose connections show <paramref name="attested"/> and check the server.</summary>
     internal SocketsHttpHandler Handler(Attested? attested) => Trust.Handler(Host, attested, Expected);
 
     /// <summary>The attestation read now, and the profile of the listener its handshake reached.</summary>
     internal async Task<Showing> ShowingAsync(CancellationToken cancellationToken)
     {
+        if (credentials is AccessKeyCredentials or TokenCredentials) return await WithoutCertificateAsync(cancellationToken).ConfigureAwait(false);
         if (credentials is not AttestationCredentials attestation) return new Showing(null, Listener.Tls);
         var attested = await attestation.CurrentAsync(cancellationToken).ConfigureAwait(false);
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -61,6 +61,32 @@ internal sealed class Caller
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// What an access key or a given token shows: nothing, toward a listener without mutual TLS. A listener that asks for
+    /// a client certificate is refused <c>tls_client_certificate_required</c> before anything is sent, as every
+    /// Permguard SDK refuses it.
+    /// </summary>
+    private async Task<Showing> WithoutCertificateAsync(CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            reached ??= await Trust.ProbeWithoutCertificateAsync(Host, Port, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+        if (reached == Listener.Mtls)
+        {
+            var held = credentials is TokenCredentials ? "a token" : "an access key";
+            throw new Refusal("validation", Codes.TlsClientCertificateRequired,
+                $"{Host}:{Port} asks for a client certificate, and this client holds only {held}: use a certificate " +
+                $"({Credentials.CertificateFileVariable}, {Credentials.KeyFileVariable}) or a listener without mutual TLS");
+        }
+        return new Showing(null, Listener.Tls);
     }
 
     /// <summary>

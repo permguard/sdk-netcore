@@ -135,8 +135,11 @@ public sealed class DataPlaneE2ETests
             }
         }
 
-        await using var keyOnMtls = ClientOf("https", mtls, resource, Credentials.FromSecretKeyFile(mtls.SecretKeyFile));
-        var refusal = await Assert.ThrowsAsync<Refusal>(() => keyOnMtls.EvaluateAsync(Ask("alice")));
-        Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
+        foreach (var scheme in new[] { "https", "grpcs" })
+        {
+            await using var keyOnMtls = ClientOf(scheme, mtls, resource, Credentials.FromSecretKeyFile(mtls.SecretKeyFile));
+            var refusal = await Assert.ThrowsAsync<Refusal>(() => keyOnMtls.EvaluateAsync(Ask("alice")));
+            Assert.Equal(("validation", Codes.TlsClientCertificateRequired), (refusal.ErrorClass, refusal.Code));
+        }
     }
 }

@@ -23,6 +23,27 @@ public sealed class Refusal : Exception
         $"the data plane could not be reached: {cause.Message}",
         grpcStatus: (cause as RpcException)?.StatusCode, innerException: cause);
 
+    /// <summary>
+    /// The refusal of a server reached that is not the Data Plane expected, when <paramref name="cause"/> or what
+    /// caused it is one: <c>conflict</c>/<c>identity_mismatch</c>.
+    /// </summary>
+    internal static Refusal? Mismatched(Exception cause)
+    {
+        for (Exception? reason = cause; reason is not null;
+             reason = reason is RpcException rpc ? rpc.Status.DebugException ?? rpc.InnerException : reason.InnerException)
+        {
+            if (reason is IdentityMismatchException mismatch)
+            {
+                return new Refusal(Conflict, Codes.IdentityMismatch, mismatch.Message,
+                    grpcStatus: (cause as RpcException)?.StatusCode, innerException: cause);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The class of a server reached that is not the Plane the client named.</summary>
+    public const string Conflict = "conflict";
+
     /// <summary>What the client was given and cannot use: <c>validation</c>/<c>usage</c>.</summary>
     internal static Refusal Usage(string message, Exception? cause = null) =>
         new("validation", Codes.Usage, message, innerException: cause);

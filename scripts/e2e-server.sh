@@ -90,7 +90,9 @@ configure() {
 # Starts the server of `$work/$name`.
 start() {
   local dir="$work/$1"
-  (cd "$dir" && exec "$bin/permguard-all-in-one" "$dir/config.yml" > "$dir/server.log" 2>&1) &
+  # The script's own PERMGUARD_* variables are no settings: the server refuses a name it does not know.
+  (cd "$dir" && exec env -u PERMGUARD_BIN -u PERMGUARD_SOURCE "$bin/permguard-all-in-one" "$dir/config.yml" \
+    > "$dir/server.log" 2>&1) &
   echo $! > "$dir/server.pid"
 }
 
@@ -110,7 +112,10 @@ prepare() {
       tail -20 "$dir/server.log" >&2
       exit 1
     fi
-    if [[ -f "$tls/ca.pem" ]] && curl -fsS --cacert "$tls/ca.pem" "$platform/.well-known/permguard-platform" > /dev/null 2>&1; then
+    # The Platform Plane answers before the Control and Data Planes listen: wait for all three.
+    if [[ -f "$tls/ca.pem" ]] && curl -fsS --cacert "$tls/ca.pem" "$platform/.well-known/permguard-platform" > /dev/null 2>&1 &&
+      curl -sS --cacert "$tls/ca.pem" -o /dev/null "$control/" 2>/dev/null &&
+      curl -sS --cacert "$tls/ca.pem" -o /dev/null "$data/" 2>/dev/null; then
       break
     fi
     sleep 1

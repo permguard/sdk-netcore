@@ -15,6 +15,10 @@ public static class Codes
     public const string Usage = "usage";
     /// <summary>The server could not be reached: a refused, reset or closed connection, a name that does not resolve, a TLS handshake that fails.</summary>
     public const string ConnectFailed = "connect_failed";
+    /// <summary>A server reached that is not the Data Plane named: its certificate does not name the resource as its URI SAN.</summary>
+    public const string IdentityMismatch = "identity_mismatch";
+    /// <summary>A listener that asks for a client certificate, reached with an access key or a given token, which have none.</summary>
+    public const string TlsClientCertificateRequired = "tls_client_certificate_required";
     /// <summary>The call's timeout passed in the client.</summary>
     public const string Timeout = "timeout";
     /// <summary>A server answered something that is not the document or token answer its contract gives.</summary>

@@ -19,8 +19,6 @@ public abstract class Credentials
     public const string KeyFileVariable = "PERMGUARD_TLS_KEY_FILE";
     /// <summary>The SPIFFE Workload API, as every SPIFFE library reads it.</summary>
     public const string SpiffeSocketVariable = "SPIFFE_ENDPOINT_SOCKET";
-    /// <summary>The SPIFFE ID of the SVID to take, when the Workload API gives several.</summary>
-    public const string SpiffeIdVariable = "PERMGUARD_SPIFFE_ID";
 
     private protected Credentials()
     {
@@ -29,8 +27,8 @@ public abstract class Credentials
     /// <summary>
     /// The one credential the environment names: an access key file (<c>PERMGUARD_SECRET_KEY_FILE</c>), a
     /// certificate and its key (<c>PERMGUARD_TLS_CERT_FILE</c>, <c>PERMGUARD_TLS_KEY_FILE</c>), or the SPIFFE Workload
-    /// API (<c>SPIFFE_ENDPOINT_SOCKET</c>, and <c>PERMGUARD_SPIFFE_ID</c> when it gives several SVIDs). None, or more
-    /// than one, is refused <c>usage</c>.
+    /// API (<c>SPIFFE_ENDPOINT_SOCKET</c>), which must then give one SVID: a SPIFFE ID is named in code,
+    /// <see cref="FromSpiffe"/>. None, or more than one, is refused <c>usage</c>.
     /// </summary>
     public static Credentials FromEnv() => FromVariables(Environment.GetEnvironmentVariable);
 
@@ -54,7 +52,7 @@ public abstract class Credentials
                     $"the environment names more than one credential ({string.Join("; ", named)}): a client signs in with one");
         }
         if (secret is not null) return FromSecretKeyFile(secret);
-        if (socket is not null) return FromSpiffe(socket, Named(SpiffeIdVariable));
+        if (socket is not null) return FromSpiffe(socket, null);
         if (certificate is null || key is null)
             throw Refusal.Usage($"a certificate is named with its key: {CertificateFileVariable} and {KeyFileVariable}");
         return FromFiles(certificate, key);

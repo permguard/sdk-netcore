@@ -16,7 +16,6 @@ internal sealed class HttpTransport : ITransport
     private readonly string baseAddress;
     private readonly Caller caller;
     private readonly IReadOnlyDictionary<string, string> headers;
-    private readonly HttpClient? given;
     private readonly Rotating<HttpClient> connections;
     private string? nonce;
 
@@ -28,20 +27,19 @@ internal sealed class HttpTransport : ITransport
             throw new ArgumentException(
                 "HTTP Permguard endpoint must not contain credentials, a path, query, or fragment.");
         }
-        if (options.HttpClient is not null && caller.OwnsHandshake)
-        {
-            throw Refusal.Usage(
-                "the client makes the TLS handshake itself to show an attestation or check the server: give no HttpClient");
-        }
 
         baseAddress = endpoint.GetLeftPart(UriPartial.Authority);
         this.caller = caller;
         headers = options.Headers;
-        given = options.HttpClient;
-        if (given is not null) given.BaseAddress = new Uri(baseAddress);
-        connections = new Rotating<HttpClient>(attested => new HttpClient(caller.Handler(attested))
+        // HTTP/2 over TLS: one connection to the Data Plane that every call and its nonce retry share, so the nonce
+        // held is that connection's as far as .NET lets a client tell (D-WP27-3).
+        var test = options.TestHttpClient;
+        if (test is not null) test.BaseAddress = new Uri(baseAddress);
+        connections = new Rotating<HttpClient>(attested => test ?? new HttpClient(caller.Handler(attested))
         {
             BaseAddress = new Uri(baseAddress),
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         }, options.Timeout);
     }
 
@@ -58,7 +56,7 @@ internal sealed class HttpTransport : ITransport
         HttpMethod method, string path, object? body, CancellationToken cancellationToken)
     {
         var showing = await caller.ShowingAsync(cancellationToken).ConfigureAwait(false);
-        var (client, renewed) = given is not null ? (given, false) : connections.For(showing.Attested);
+        var (client, renewed) = connections.For(showing.Attested);
         if (renewed) nonce = null;
         for (var attempt = 0; ; attempt++)
         {

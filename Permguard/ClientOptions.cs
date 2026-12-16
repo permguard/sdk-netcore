@@ -32,7 +32,7 @@ public sealed class ClientOptions
 
     /// <summary>
     /// A PEM file of the authorities the servers' certificates are checked against, the Platform Plane's, the
-    /// Authority Plane's and the Data Plane's, in place of the system's; <c>PERMGUARD_TLS_CA_FILE</c> when not set.
+    /// Authority Plane's and the Data Plane's, in place of the system's; read when the client is built.
     /// </summary>
     public string? CaFile { get; init; }
 
@@ -46,9 +46,12 @@ public sealed class ClientOptions
     public IReadOnlyDictionary<string, string> Headers { get; init; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The <c>HttpClient</c> used for HTTP, when the client makes no TLS handshake of its own.</summary>
-    public HttpClient? HttpClient { get; init; }
+    /// <summary>A test's HTTP client, in place of the connections the client makes: tests only.</summary>
+    internal HttpClient? TestHttpClient { get; init; }
 
-    /// <summary>The channel options used for gRPC; the client sets their handler when it makes the TLS handshake itself.</summary>
+    /// <summary>
+    /// The channel options used for gRPC, such as its message sizes; never a handler or an <c>HttpClient</c>: the
+    /// client makes every connection itself.
+    /// </summary>
     public GrpcChannelOptions? GrpcChannelOptions { get; init; }
 }
