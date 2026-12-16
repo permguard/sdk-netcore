@@ -104,8 +104,10 @@ prepare() {
   volume="$(sed -n 's/^working_dir: *//p' "$dir/config.yml")"
   tls="$dir/$volume/tls"
   platform="https://localhost:$((11443 + shift))"
-  control="https://127.0.0.1:$((6443 + shift))"
-  data="https://127.0.0.1:$((7443 + shift))"
+  # By the DNS name the Planes' attestations hold beside their identifier, which the CLI and a
+  # client check.
+  control="https://localhost:$((6443 + shift))"
+  data="https://localhost:$((7443 + shift))"
   for _ in $(seq 1 120); do
     if [[ -f "$dir/server.pid" ]] && ! kill -0 "$(cat "$dir/server.pid")" 2>/dev/null; then
       echo "the ${name} server stopped; its log:" >&2
@@ -165,7 +167,7 @@ prepare() {
       "$data/access/v1/evaluation" -H 'content-type: application/json' ${authorization[@]+"${authorization[@]}"} \
       -d "$request" 2>/dev/null | grep -q '"decision":true'; then
       printf '"%s": {"platform": "%s", "data": "%s", "ca": "%s", "certificate": "%s", "key": "%s", "secret_key_file": "%s"}' \
-        "$name" "$platform" "127.0.0.1:$((7443 + shift))" "$tls/ca.pem" "$tls/developer.pem" "$tls/developer.key" \
+        "$name" "$platform" "localhost:$((7443 + shift))" "$tls/ca.pem" "$tls/developer.pem" "$tls/developer.key" \
         "$dir/sdk.key"
       return 0
     fi

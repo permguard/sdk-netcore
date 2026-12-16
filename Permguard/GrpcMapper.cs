@@ -14,6 +14,7 @@ internal static class GrpcMapper
     {
         var result = new Proto.EvaluateRequest
         {
+            Tenant = source.Tenant ?? "",
             Zone = source.Zone,
             Ledger = source.Ledger,
             Subject = ToProto(source.Subject),

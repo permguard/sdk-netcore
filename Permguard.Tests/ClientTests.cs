@@ -45,7 +45,26 @@ public sealed class ClientTests
         }, handler.Paths);
         Assert.Contains("\"partition_inputs\":{}", handler.EvaluationJson);
         Assert.Contains("\"evaluations_semantic\":\"execute_all\"", handler.EvaluationJson);
+        Assert.DoesNotContain("\"tenant\"", handler.EvaluationJson);
         Assert.Equal("acme", handler.Tenant);
+
+        // The tenant beside the zone goes in the payload, as written.
+        await client.EvaluateAsync(Request() with { Tenant = Elsewhere });
+        Assert.Contains($"\"tenant\":\"{Elsewhere}\"", handler.EvaluationJson);
+    }
+
+    /// <summary>A tenant other than <c>application</c>, which the test planes hold nothing of.</summary>
+    private const string Elsewhere = "0198f2aa-0000-7000-8000-000000000077";
+
+    [Fact]
+    public async Task GrpcSendsTheTenantBesideTheZone()
+    {
+        await using var server = await GrpcServer.StartAsync();
+        await using var client = new PdpClient(server.Endpoint.Replace("http://", "grpc://"));
+
+        Assert.True((await client.EvaluateAsync(Request())).Decision);
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request() with { Tenant = Elsewhere }));
+        Assert.Equal(Codes.LedgerNotServed, refusal.Code);
     }
 
     [Fact]
@@ -358,6 +377,15 @@ public sealed class ClientTests
         private static Task<Permguard.Internal.Grpc.V1.EvaluateResponse> Respond(
             Permguard.Internal.Grpc.V1.EvaluateRequest request)
         {
+            if (request.Tenant == Elsewhere)
+            {
+                var notServed = new Metadata
+                {
+                    { "permguard-error-class", "not_found" },
+                    { "permguard-error-code", "ledger_not_served" },
+                };
+                throw new RpcException(new Status(StatusCode.NotFound, "not served"), notServed);
+            }
             if (request.Ledger == "refuse")
             {
                 var trailers = new Metadata

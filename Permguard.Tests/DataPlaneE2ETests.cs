@@ -89,6 +89,14 @@ public sealed class DataPlaneE2ETests
                 () => client.EvaluateAsync(Ask("alice") with { Ledger = "nope" }));
             Assert.Equal(Codes.LedgerNotServed, unknown.Code);
 
+            // The tenant beside the zone: `application`, the zone's own, decides as when left out; another tenant
+            // holds no such zone, and this plane does not serve it.
+            Assert.True((await client.EvaluateAsync(Ask("alice") with { Tenant = "application" })).Decision,
+                $"{scheme}: alice reads, the tenant named");
+            var elsewhere = await Assert.ThrowsAsync<Refusal>(
+                () => client.EvaluateAsync(Ask("alice") with { Tenant = "0198f2aa-0000-7000-8000-000000000077" }));
+            Assert.Equal(Codes.LedgerNotServed, elsewhere.Code);
+
             // A signed response is addressed to an authenticated caller, and this one presents no token, so the
             // plane refuses rather than answer unsigned; an empty nonce is a nonce too (BUG-0355).
             foreach (var nonce in new[] { "ZTJlLW5vbmNlLTE2LWJ5dGVz", "" })
