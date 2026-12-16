@@ -9,50 +9,102 @@ namespace Permguard;
 
 internal sealed class GrpcTransport : ITransport
 {
-    private readonly GrpcChannel channel;
-    private readonly Proto.PolicyDecisionPoint.PolicyDecisionPointClient client;
-    private readonly Metadata headers;
+    private const string Service = "/permguard.data.v1.PolicyDecisionPoint/";
+    private readonly string proofAddress;
+    private readonly Caller caller;
+    private readonly IReadOnlyDictionary<string, string> headers;
+    private readonly Rotating<GrpcChannel> channels;
+    private string? nonce;
 
-    internal GrpcTransport(Uri endpoint, ClientOptions options)
+    internal GrpcTransport(Uri endpoint, ClientOptions options, Caller caller)
     {
         if (endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
             endpoint.UserInfo.Length != 0)
             throw new ArgumentException(
                 "gRPC Permguard endpoint must not contain credentials, a path, query, or fragment.");
+        var given = options.GrpcChannelOptions;
+        if (given is not null && (given.HttpHandler is not null || given.HttpClient is not null) && caller.OwnsHandshake)
+        {
+            throw Refusal.Usage(
+                "the client makes the TLS handshake itself to show an attestation or check the server: give no HttpHandler or HttpClient in GrpcChannelOptions");
+        }
 
         var scheme = endpoint.Scheme.Equals("grpcs", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
         var address = new Uri($"{scheme}://{endpoint.Authority}");
-        channel = options.GrpcChannelOptions is null
-            ? GrpcChannel.ForAddress(address)
-            : GrpcChannel.ForAddress(address, options.GrpcChannelOptions);
-        client = new Proto.PolicyDecisionPoint.PolicyDecisionPointClient(channel);
-        headers = new Metadata();
-        foreach (var header in options.Headers) headers.Add(header.Key.ToLowerInvariant(), header.Value);
+        // A proof's `htu` on gRPC: `https://<host>:<port>/<service>/<method>` (What a Plane checks).
+        proofAddress = $"https://{endpoint.Authority}";
+        this.caller = caller;
+        headers = options.Headers;
+        channels = new Rotating<GrpcChannel>(attested =>
+        {
+            var channelOptions = given ?? new GrpcChannelOptions();
+            if (scheme == "https" && caller.OwnsHandshake) channelOptions.HttpHandler = caller.Handler(attested);
+            return GrpcChannel.ForAddress(address, channelOptions);
+        }, options.Timeout);
     }
 
-    public async Task<EvaluateResponse> EvaluateAsync(
+    public Task<EvaluateResponse> EvaluateAsync(
         EvaluateRequest request, bool many, DateTime deadline, CancellationToken cancellationToken)
     {
-        try
+        var proto = GrpcMapper.ToProto(request);
+        return CallAsync(many ? "EvaluateMany" : "Evaluate", async (client, metadata) =>
         {
-            var proto = GrpcMapper.ToProto(request);
-            var response = many
-                ? await client.EvaluateManyAsync(proto, headers, deadline, cancellationToken).ResponseAsync.ConfigureAwait(false)
-                : await client.EvaluateAsync(proto, headers, deadline, cancellationToken).ResponseAsync.ConfigureAwait(false);
-            return GrpcMapper.FromProto(response);
-        }
-        catch (RpcException error) when (!ClientSide(error)) { throw ToRefusal(error); }
+            var call = many
+                ? client.EvaluateManyAsync(proto, metadata, deadline, cancellationToken)
+                : client.EvaluateAsync(proto, metadata, deadline, cancellationToken);
+            return (GrpcMapper.FromProto(await call.ResponseAsync.ConfigureAwait(false)),
+                await call.ResponseHeadersAsync.ConfigureAwait(false));
+        }, cancellationToken);
     }
 
-    public async Task<Configuration> GetConfigurationAsync(DateTime deadline, CancellationToken cancellationToken)
-    {
-        try
+    public Task<Configuration> GetConfigurationAsync(DateTime deadline, CancellationToken cancellationToken) =>
+        CallAsync("GetConfiguration", async (client, metadata) =>
         {
-            var response = await client.GetConfigurationAsync(
-                new Proto.GetConfigurationRequest(), headers, deadline, cancellationToken).ResponseAsync.ConfigureAwait(false);
-            return GrpcMapper.FromProto(response);
+            var call = client.GetConfigurationAsync(new Proto.GetConfigurationRequest(), metadata, deadline,
+                cancellationToken);
+            return (GrpcMapper.FromProto(await call.ResponseAsync.ConfigureAwait(false)),
+                await call.ResponseHeadersAsync.ConfigureAwait(false));
+        }, cancellationToken);
+
+    private async Task<T> CallAsync<T>(string method,
+        Func<Proto.PolicyDecisionPoint.PolicyDecisionPointClient, Metadata, Task<(T, Metadata)>> call,
+        CancellationToken cancellationToken)
+    {
+        var showing = await caller.ShowingAsync(cancellationToken).ConfigureAwait(false);
+        var (channel, renewed) = channels.For(showing.Attested);
+        if (renewed) nonce = null;
+        var client = new Proto.PolicyDecisionPoint.PolicyDecisionPointClient(channel);
+        for (var attempt = 0; ; attempt++)
+        {
+            var metadata = new Metadata();
+            foreach (var header in headers) metadata.Add(header.Key.ToLowerInvariant(), header.Value);
+            var proved = false;
+            foreach (var (name, value) in await caller.HeadersAsync(showing, "POST", proofAddress + Service + method,
+                         nonce, cancellationToken).ConfigureAwait(false))
+            {
+                metadata.Add(name, value);
+                proved |= name == "dpop";
+            }
+            try
+            {
+                var (answer, answeredHeaders) = await call(client, metadata).ConfigureAwait(false);
+                // Every answer to a DPoP request carries the replica's nonce: the next proof takes it.
+                if (answeredHeaders.GetValue("dpop-nonce") is { } fresh) nonce = fresh;
+                return answer;
+            }
+            catch (RpcException error) when (!ClientSide(error))
+            {
+                if (error.Trailers.GetValue("dpop-nonce") is { } given) nonce = given;
+                if (proved && attempt == 0 && error.Trailers.GetValue("permguard-error-code") == Codes.UseDpopNonce &&
+                    error.Trailers.GetValue("dpop-nonce") is not null)
+                {
+                    // Signed again with the nonce, once, on the same channel: a second refusal is the answer.
+                    continue;
+                }
+                if (error.StatusCode == StatusCode.Unauthenticated) caller.Refused();
+                throw ToRefusal(error);
+            }
         }
-        catch (RpcException error) when (!ClientSide(error)) { throw ToRefusal(error); }
     }
 
     /// <summary>
@@ -89,5 +141,9 @@ internal sealed class GrpcTransport : ITransport
         _ => "internal",
     };
 
-    public ValueTask DisposeAsync() { channel.Dispose(); return ValueTask.CompletedTask; }
+    public ValueTask DisposeAsync()
+    {
+        channels.Dispose();
+        return ValueTask.CompletedTask;
+    }
 }

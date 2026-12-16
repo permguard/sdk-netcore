@@ -15,7 +15,7 @@ public sealed class Refusal : Exception
     /// </summary>
     public const string Unavailable = "unavailable";
     /// <summary>The code of a call whose timeout passed in the client.</summary>
-    public const string Timeout = "timeout";
+    public const string Timeout = Codes.Timeout;
     /// <summary>The code of a call whose data plane could not be reached.</summary>
     public const string Unreachable = "unreachable";
 
@@ -26,6 +26,16 @@ public sealed class Refusal : Exception
     internal static Refusal NotReached(Exception cause) => new(Unavailable, Unreachable,
         $"the data plane could not be reached: {cause.Message}",
         grpcStatus: (cause as RpcException)?.StatusCode, innerException: cause);
+
+    /// <summary>What the client was given and cannot use: <c>validation</c>/<c>usage</c>.</summary>
+    internal static Refusal Usage(string message, Exception? cause = null) =>
+        new("validation", Codes.Usage, message, innerException: cause);
+
+    /// <summary>A text that is not in the canonical form of what it names.</summary>
+    internal static Refusal Malformed(string code, string message) => new("validation", code, message);
+
+    /// <summary>A token the client does not hold: not the one it asked, or none at all.</summary>
+    internal static Refusal NotAuthenticated(string message) => new("authorization", Codes.Unauthenticated, message);
 
     public Refusal(string errorClass, string code, string message, int? httpStatus = null,
         StatusCode? grpcStatus = null, Exception? innerException = null)

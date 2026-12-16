@@ -4,16 +4,23 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Permguard;
 
 internal sealed class HttpTransport : ITransport
 {
     private const int MaximumResponseBytes = 16 * 1024 * 1024;
-    private readonly HttpClient client;
-    private readonly bool ownsClient;
+    private static readonly Regex ChallengeError = new("error=\"([a-z_]+)\"", RegexOptions.CultureInvariant);
 
-    internal HttpTransport(Uri endpoint, ClientOptions options)
+    private readonly string baseAddress;
+    private readonly Caller caller;
+    private readonly IReadOnlyDictionary<string, string> headers;
+    private readonly HttpClient? given;
+    private readonly Rotating<HttpClient> connections;
+    private string? nonce;
+
+    internal HttpTransport(Uri endpoint, ClientOptions options, Caller caller)
     {
         if (endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
             endpoint.UserInfo.Length != 0)
@@ -21,14 +28,21 @@ internal sealed class HttpTransport : ITransport
             throw new ArgumentException(
                 "HTTP Permguard endpoint must not contain credentials, a path, query, or fragment.");
         }
-
-        ownsClient = options.HttpClient is null;
-        client = options.HttpClient ?? new HttpClient();
-        client.BaseAddress = new Uri($"{endpoint.Scheme}://{endpoint.Authority}");
-        foreach (var header in options.Headers)
+        if (options.HttpClient is not null && caller.OwnsHandshake)
         {
-            client.DefaultRequestHeaders.TryAddWithoutValidation(header.Key, header.Value);
+            throw Refusal.Usage(
+                "the client makes the TLS handshake itself to show an attestation or check the server: give no HttpClient");
         }
+
+        baseAddress = endpoint.GetLeftPart(UriPartial.Authority);
+        this.caller = caller;
+        headers = options.Headers;
+        given = options.HttpClient;
+        if (given is not null) given.BaseAddress = new Uri(baseAddress);
+        connections = new Rotating<HttpClient>(attested => new HttpClient(caller.Handler(attested))
+        {
+            BaseAddress = new Uri(baseAddress),
+        }, options.Timeout);
     }
 
     public Task<EvaluateResponse> EvaluateAsync(
@@ -43,40 +57,65 @@ internal sealed class HttpTransport : ITransport
     private async Task<T> CallAsync<T>(
         HttpMethod method, string path, object? body, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(method, path);
-        request.Headers.Accept.ParseAdd("application/json");
-        if (body is not null)
+        var showing = await caller.ShowingAsync(cancellationToken).ConfigureAwait(false);
+        var (client, renewed) = given is not null ? (given, false) : connections.For(showing.Attested);
+        if (renewed) nonce = null;
+        for (var attempt = 0; ; attempt++)
         {
-            request.Content = JsonContent.Create(body, options: Json.Options);
-        }
-
-        using var response = await client.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        await using var limited = new LimitedReadStream(stream, MaximumResponseBytes);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            HttpError? payload = null;
-            try
+            using var request = new HttpRequestMessage(method, path);
+            request.Headers.Accept.ParseAdd("application/json");
+            foreach (var header in headers) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            var proved = false;
+            foreach (var (name, value) in await caller.HeadersAsync(showing, method.Method, baseAddress + path, nonce,
+                         cancellationToken).ConfigureAwait(false))
             {
-                payload = await JsonSerializer.DeserializeAsync<HttpError>(
-                    limited, Json.Options, cancellationToken).ConfigureAwait(false);
+                request.Headers.TryAddWithoutValidation(name, value);
+                proved |= name == "dpop";
             }
-            catch (JsonException)
-            {
-                // A proxy may return a non-JSON error; the status remains useful.
-            }
-            throw new Refusal(
-                payload?.Class ?? ClassFor(response.StatusCode),
-                payload?.Code ?? "http_status",
-                payload?.Message ?? response.ReasonPhrase ?? "Permguard HTTP request failed",
-                (int)response.StatusCode);
-        }
+            if (body is not null) request.Content = JsonContent.Create(body, options: Json.Options);
 
-        return await JsonSerializer.DeserializeAsync<T>(limited, Json.Options, cancellationToken)
-                   .ConfigureAwait(false)
-               ?? throw new InvalidDataException("Permguard returned an empty JSON response.");
+            using var response = await client.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            // Every answer to a DPoP request carries the replica's nonce (RFC 9449, section 8): the next proof takes it.
+            var answeredNonce = response.Headers.TryGetValues("DPoP-Nonce", out var nonces) ? nonces.First() : null;
+            if (answeredNonce is not null) nonce = answeredNonce;
+            var challenge = response.Headers.WwwAuthenticate.ToString();
+            if (proved && attempt == 0 && answeredNonce is not null && response.StatusCode == HttpStatusCode.Unauthorized &&
+                ChallengeError.Match(challenge) is { Success: true } error && error.Groups[1].Value == Codes.UseDpopNonce)
+            {
+                // Signed again with the nonce, once: a second refusal is the answer, never a loop.
+                continue;
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using var limited = new LimitedReadStream(stream, MaximumResponseBytes);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == HttpStatusCode.Unauthorized) caller.Refused();
+                HttpError? payload = null;
+                try
+                {
+                    payload = await JsonSerializer.DeserializeAsync<HttpError>(
+                        limited, Json.Options, cancellationToken).ConfigureAwait(false);
+                }
+                catch (JsonException)
+                {
+                    // A proxy may return a non-JSON error; the status remains useful.
+                }
+                var challenged = ChallengeError.Match(challenge) is { Success: true } named ? named.Groups[1].Value : null;
+                throw new Refusal(
+                    payload?.Class ?? ClassFor(response.StatusCode),
+                    challenged is Codes.UseDpopNonce or Codes.InvalidDpopProof or Codes.DpopProofReplayed
+                        ? challenged
+                        : payload?.Code ?? challenged ?? "http_status",
+                    payload?.Message ?? response.ReasonPhrase ?? "Permguard HTTP request failed",
+                    (int)response.StatusCode);
+            }
+
+            return await JsonSerializer.DeserializeAsync<T>(limited, Json.Options, cancellationToken)
+                       .ConfigureAwait(false)
+                   ?? throw new InvalidDataException("Permguard returned an empty JSON response.");
+        }
     }
 
     private static string ClassFor(HttpStatusCode status) => status switch
@@ -91,11 +130,11 @@ internal sealed class HttpTransport : ITransport
 
     public ValueTask DisposeAsync()
     {
-        if (ownsClient) client.Dispose();
+        connections.Dispose();
         return ValueTask.CompletedTask;
     }
 
-    private sealed record HttpError(string Class, string Code, string Message);
+    private sealed record HttpError(string? Class, string? Code, string? Message);
 
     private sealed class LimitedReadStream(Stream inner, long maximumBytes) : Stream
     {
@@ -122,5 +161,39 @@ internal sealed class HttpTransport : ITransport
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
         public override async ValueTask DisposeAsync() { await inner.DisposeAsync().ConfigureAwait(false); GC.SuppressFinalize(this); }
+    }
+}
+
+/// <summary>
+/// The connections of one attestation: a new attestation is a new client, so no connection shows a certificate its
+/// token does not name (SEC-020); the one before it is disposed once the calls on it are past their timeout.
+/// Without an attestation, one client serves for the transport's life.
+/// </summary>
+internal sealed class Rotating<T>(Func<Attested?, T> create, TimeSpan timeout) : IDisposable where T : IDisposable
+{
+    private readonly object gate = new();
+    private (string? Digest, T Value)? current;
+
+    /// <summary>The value for <paramref name="attested"/>, and whether it is new beside one before it.</summary>
+    internal (T Value, bool Renewed) For(Attested? attested)
+    {
+        lock (gate)
+        {
+            if (current is { } held && held.Digest == attested?.Digest) return (held.Value, false);
+            var renewed = current is not null;
+            if (current is { } retired)
+                _ = Task.Delay(timeout + TimeSpan.FromSeconds(30)).ContinueWith(_ => retired.Value.Dispose(), TaskScheduler.Default);
+            current = (attested?.Digest, create(attested));
+            return (current.Value.Value, renewed);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            current?.Value.Dispose();
+            current = null;
+        }
     }
 }

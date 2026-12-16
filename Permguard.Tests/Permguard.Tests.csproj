@@ -21,5 +21,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Permguard/Permguard.csproj" />
     <Protobuf Include="../Permguard/Grpc/pdp.proto" GrpcServices="Server" Link="Grpc/pdp.proto" />
+    <Protobuf Include="../Permguard/Grpc/workload.proto" GrpcServices="Server" Link="Grpc/workload.proto" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../contracts/**/*.json" Link="contracts/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

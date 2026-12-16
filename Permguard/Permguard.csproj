@@ -29,7 +29,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Permguard.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Protobuf Include="Grpc/pdp.proto" GrpcServices="Client" />
+    <Protobuf Include="Grpc/workload.proto" GrpcServices="Client" />
   </ItemGroup>
 
   <ItemGroup>

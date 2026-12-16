@@ -5,9 +5,14 @@ using Grpc.Core;
 
 namespace Permguard;
 
-/// <summary>A client for the native, stateless Permguard PDP v1 interface.</summary>
+/// <summary>
+/// A client for the native, stateless Permguard PDP v1 interface of one Data Plane. With
+/// <see cref="ClientOptions.Credentials"/> it gets its token for <see cref="ClientOptions.Resource"/> at the Authority
+/// Plane the Platform Plane names, and renews it before it expires.
+/// </summary>
 public sealed class Client : IAsyncDisposable
 {
+    internal const string CaFileVariable = "PERMGUARD_TLS_CA_FILE";
     private readonly ITransport transport;
     private readonly TimeSpan timeout;
 
@@ -23,15 +28,80 @@ public sealed class Client : IAsyncDisposable
         {
             throw new ArgumentException("Permguard endpoint must be an absolute URI with a host.", nameof(endpoint));
         }
+        var scheme = uri.Scheme.ToLowerInvariant();
+        if (scheme is not ("http" or "https" or "grpc" or "grpcs"))
+        {
+            throw new ArgumentException($"Unsupported Permguard endpoint scheme '{uri.Scheme}'.", nameof(endpoint));
+        }
+        if (options.Headers.Keys.FirstOrDefault(name => name.Equals("authorization", StringComparison.OrdinalIgnoreCase) ||
+                                                        name.Equals("dpop", StringComparison.OrdinalIgnoreCase)) is { } header)
+        {
+            throw Refusal.Usage(
+                $"the header {header} is the credential's: name the credential with ClientOptions.Credentials");
+        }
 
         timeout = options.Timeout;
-        transport = uri.Scheme.ToLowerInvariant() switch
-        {
-            "http" or "https" => new HttpTransport(uri, options),
-            "grpc" or "grpcs" => new GrpcTransport(uri, options),
-            _ => throw new ArgumentException($"Unsupported Permguard endpoint scheme '{uri.Scheme}'.", nameof(endpoint)),
-        };
+        var caller = CallerOf(uri, scheme is "https" or "grpcs", options);
+        transport = scheme is "http" or "https"
+            ? new HttpTransport(uri, options, caller)
+            : new GrpcTransport(uri, options, caller);
     }
+
+    /// <summary>
+    /// What the client shows and sends: one credential, presented only over TLS; with an access key, a certificate or
+    /// an SVID, tokens for the Data Plane the caller names, asked at the Authority Plane the Platform Plane names.
+    /// </summary>
+    private static Caller CallerOf(Uri endpoint, bool tls, ClientOptions options)
+    {
+        var given = options.HttpClient is not null || options.GrpcChannelOptions?.HttpHandler is not null ||
+                    options.GrpcChannelOptions?.HttpClient is not null;
+        // A client or handler given carries its own trust: the environment's CA file is the SDK's connections'.
+        var trust = new TlsTrust(options.CaFile ?? (given ? null : Variable(CaFileVariable)));
+        string? resource = null;
+        if (options.Resource is not null)
+        {
+            var identifier = Identifier.Parse(options.Resource);
+            if (identifier.Kind != "data-plane")
+            {
+                throw Refusal.Malformed(Codes.InvalidArgument,
+                    $"the resource {identifier} is not a Data Plane's identifier: the client asks a Data Plane");
+            }
+            resource = identifier.ToString();
+        }
+        var credentials = options.Credentials;
+        if (credentials is not null && !tls)
+        {
+            throw Refusal.Usage("a credential is presented only over TLS: the endpoint is https:// or grpcs://");
+        }
+        if (options.ExpectIdentifier && (resource is null || !tls))
+        {
+            throw Refusal.Usage(
+                "the Data Plane's identifier is checked on its TLS certificate: name ClientOptions.Resource and an https:// or grpcs:// endpoint");
+        }
+        TokenSource? tokens = null;
+        switch (credentials)
+        {
+            case AccessKeyCredentials or AttestationCredentials:
+                if (resource is null)
+                {
+                    throw Refusal.Usage(
+                        "a token is asked for the Data Plane the caller names: set ClientOptions.Resource to its identifier");
+                }
+                var platform = options.PlatformEndpoint ?? Variable(PlatformPlane.EndpointVariable) ??
+                    throw Refusal.Usage(
+                        $"the token is asked at the Authority Plane the Platform Plane names: set ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
+                tokens = new TokenSource(credentials, resource, new PlatformPlane(platform, trust), trust);
+                break;
+            case TokenCredentials token when resource is not null &&
+                                            Jwt.Claims(token.Token) is { } claims && claims.TryGetProperty("aud", out var aud) &&
+                                            aud.GetString() != resource:
+                throw Refusal.Usage($"the token given is not for {resource}");
+        }
+        return new Caller(endpoint, credentials, tokens, trust, options.ExpectIdentifier ? resource : null);
+    }
+
+    private static string? Variable(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
 
     public Task<EvaluateResponse> EvaluateAsync(
         EvaluateRequest request, CancellationToken cancellationToken = default) =>
@@ -53,9 +123,9 @@ public sealed class Client : IAsyncDisposable
         Bounded((deadline, token) => transport.GetConfigurationAsync(deadline, token), cancellationToken);
 
     /// <summary>
-    /// Runs a call within the client's timeout. A call that fails in the client is one refusal on both
-    /// transports (BUG-0284): its timeout passed, <c>unavailable</c>/<c>timeout</c>; its data plane not
-    /// reached, <c>unavailable</c>/<c>unreachable</c>. The caller's own cancellation stays an
+    /// Runs a call within the client's timeout, the token it may need included. A call that fails in the client is
+    /// one refusal on both transports (BUG-0284): its timeout passed, <c>unavailable</c>/<c>timeout</c>; its data
+    /// plane not reached, <c>unavailable</c>/<c>unreachable</c>. The caller's own cancellation stays an
     /// <see cref="OperationCanceledException"/>.
     /// </summary>
     private async Task<T> Bounded<T>(
@@ -84,7 +154,7 @@ public sealed class Client : IAsyncDisposable
         {
             throw Refusal.NotReached(error);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException)
+        catch (Exception error) when (error is HttpRequestException or IOException or System.Net.Sockets.SocketException)
         {
             // An answer the data plane never gave: a refused, reset or closed connection, a name that
             // does not resolve, a TLS handshake that fails, as gRPC reports them.
