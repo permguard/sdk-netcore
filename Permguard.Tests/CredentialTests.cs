@@ -298,6 +298,14 @@ public sealed class CredentialTests : IDisposable
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credentials.FromToken(Token("""{"cnf":{"jkt":"k"}}"""))).Code);
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() =>
             ClientOf(fake, "https", Credentials.FromToken(Token("""{"aud":"permguard://localhost/global/local/data-plane/dp-02"}""")))).Code);
+        // A bearer for one Data Plane: an access token, and the resource required to check its audience.
+        var untyped = $"{Base64Url.Encode("""{"alg":"EdDSA","typ":"JWT"}"""u8)}.{Base64Url.Encode(Encoding.UTF8.GetBytes($$"""{"aud":"{{FakePermguard.Resource}}"}"""))}.c2ln";
+        foreach (var refused in new[] { untyped, "opaque-token" })
+        {
+            Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => ClientOf(fake, "https", Credentials.FromToken(refused))).Code);
+        }
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient($"https://127.0.0.1:{fake.Data}",
+            new ClientOptions { Credentials = Credentials.FromToken(given), CaFile = pki.CaFile })).Code);
     }
 
     /// <summary>SPIFFE: the SVID the Workload API gives is the credential, its SPIFFE ID the `client_id`, the one named when it gives several.</summary>
@@ -382,6 +390,19 @@ public sealed class CredentialTests : IDisposable
         var readable = SecretKeyFile();
         File.SetUnixFileMode(readable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.OtherRead);
         Assert.Contains("chmod 600", Assert.Throws<Refusal>(() => Credentials.FromSecretKeyFile(readable)).Detail);
+        // The CLI's rule and words: the group is judged too, and the reader's own file is named, not linked to.
+        File.SetUnixFileMode(readable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        Assert.Equal($"the secret key file {readable}: may be read by others than its owner: chmod 600 it",
+            Assert.Throws<Refusal>(() => Credentials.FromSecretKeyFile(readable)).Detail);
+        File.SetUnixFileMode(readable, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var linked = Path.Combine(pki.Directory, "linked.key");
+        File.CreateSymbolicLink(linked, readable);
+        Assert.Contains("is a link: name the file itself",
+            Assert.Throws<Refusal>(() => Credentials.FromSecretKeyFile(linked)).Detail);
+        Assert.NotNull(Credentials.FromSecretKeyFile(readable));
+        Assert.Null(CredentialFiles.SecretFileRefusal(0, 0b100_100_000, 1000, linked: true));
+        Assert.NotNull(CredentialFiles.SecretFileRefusal(0, 0b100_110_000, 1000, linked: false));
+        Assert.Equal("belongs to another user", CredentialFiles.SecretFileRefusal(1001, 0b100_000_000, 1000, false));
     }
 
     /// <summary>

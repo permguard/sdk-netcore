@@ -180,10 +180,16 @@ internal static class CredentialFiles
     /// <summary>The text of <paramref name="path"/>, which anyone may read: a certificate.</summary>
     internal static string ReadPublic(string path, string what) => Read(path, what);
 
-    /// <summary>The text of <paramref name="path"/>, refused when anyone but its owner and its group may read it.</summary>
+    /// <summary>
+    /// The text of <paramref name="path"/>, a secret key file or a private key, read as the Permguard CLI reads its
+    /// secret key file, in its words (The key is the identity, SEC-015): the reader's own file, named, not linked to,
+    /// that nobody else may read (<c>chmod 600</c>); or a file root owns that its group may only read
+    /// (<c>chmod 440</c>), as an orchestrator mounts a secret for a process that is not root. On Windows, a file named,
+    /// not linked to, whose access list lets nobody but its owner, SYSTEM and the Administrators read it.
+    /// </summary>
     internal static string ReadPrivate(string path, string what)
     {
-        if (OpenToOthers(path) is { } why) throw Refusal.Usage($"{what} {path} {why}");
+        if (Refused(path) is { } why) throw Refusal.Usage($"{what} {path}: {why}");
         return Read(path, what);
     }
 
@@ -209,15 +215,14 @@ internal static class CredentialFiles
         }
     }
 
-    private static string? OpenToOthers(string path)
+    private static string? Refused(string path)
     {
         try
         {
-            if (OperatingSystem.IsWindows()) return OpenToOthersOnWindows(path);
-            const UnixFileMode others = UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
-            return (File.GetUnixFileMode(path) & others) != 0
-                ? "may be read by others than its owner: chmod 600 it"
-                : null;
+            var linked = new FileInfo(path).LinkTarget is not null;
+            if (OperatingSystem.IsWindows()) return linked ? "is a link: name the file itself" : OpenToOthersOnWindows(path);
+            var (owner, mode) = Owner.Of(path);
+            return SecretFileRefusal(owner, mode, Owner.Reader(), linked);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -225,25 +230,97 @@ internal static class CredentialFiles
         }
     }
 
+    /// <summary>
+    /// Why a secret's file is refused, by its owner, its mode, the reader's user and whether the path named a link;
+    /// <c>null</c> when it is read. The Permguard CLI's rule and words.
+    /// </summary>
+    internal static string? SecretFileRefusal(uint owner, int mode, uint reader, bool linked)
+    {
+        if (owner == reader)
+        {
+            if (linked) return "is a link: name the file itself";
+            return (mode & 0x3F) != 0 /* group or others: 0o077 */ ? "may be read by others than its owner: chmod 600 it" : null;
+        }
+        if (owner == 0)
+        {
+            return (mode & 0x1F) != 0
+                ? "is root's and may be written by its group or read by others: chmod 440 it"
+                : null;
+        }
+        return "belongs to another user";
+    }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? OpenToOthersOnWindows(string path)
     {
-        SecurityIdentifier[] everybody =
+        var security = new FileInfo(path).GetAccessControl();
+        var owner = security.GetOwner(typeof(SecurityIdentifier));
+        SecurityIdentifier[] trusted =
         [
-            new(WellKnownSidType.WorldSid, null),
-            new(WellKnownSidType.AuthenticatedUserSid, null),
-            new(WellKnownSidType.BuiltinUsersSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
         ];
-        var rules = new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier));
-        foreach (FileSystemAccessRule rule in rules)
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 (rule.FileSystemRights & FileSystemRights.ReadData) != 0 &&
-                everybody.Contains(rule.IdentityReference))
+                !rule.IdentityReference.Equals(owner) && !trusted.Contains(rule.IdentityReference))
             {
-                return $"may be read by {rule.IdentityReference.Translate(typeof(NTAccount))}: grant its owner alone";
+                return $"may be read by {rule.IdentityReference.Translate(typeof(NTAccount))}: let its owner alone read it";
             }
         }
         return null;
+    }
+}
+
+/// <summary>
+/// The owner and the mode of a file on Unix, which .NET's public API does not give, read through the runtime's own
+/// native shim, <c>libSystem.Native</c>, which every .NET runtime ships beside itself on Unix: its stat record begins
+/// with the flags, the mode, the owner and the group, in that order. A runtime without it refuses the file.
+/// </summary>
+internal static class Owner
+{
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 512)]
+    private struct FileStatus
+    {
+        internal int Flags;
+        internal int Mode;
+        internal uint Uid;
+        internal uint Gid;
+    }
+
+    [System.Runtime.InteropServices.DllImport("libSystem.Native", EntryPoint = "SystemNative_Stat", ExactSpelling = true)]
+    private static extern int Stat(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path,
+        out FileStatus status);
+
+    [System.Runtime.InteropServices.DllImport("libSystem.Native", EntryPoint = "SystemNative_GetEUid", ExactSpelling = true)]
+    private static extern uint GetEUid();
+
+    /// <summary>The owner and the permission bits of the file <paramref name="path"/> names, its links followed.</summary>
+    internal static (uint Owner, int Mode) Of(string path)
+    {
+        try
+        {
+            if (Stat(path, out var status) != 0) throw new IOException($"{path} cannot be read");
+            return (status.Uid, status.Mode & 0xFFF);
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            throw new IOException($"its owner cannot be read on this runtime: {error.Message}", error);
+        }
+    }
+
+    /// <summary>The user the process reads files as.</summary>
+    internal static uint Reader()
+    {
+        try
+        {
+            return GetEUid();
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            throw new IOException($"the process's user cannot be read on this runtime: {error.Message}", error);
+        }
     }
 }

@@ -206,8 +206,11 @@ It asks the token for the one Data Plane the caller names, `Resource`, at the Au
 | Token       | none: a token given by the caller, never renewed                        | `Credentials.FromToken(token)`              |
 
 `Credentials.FromEnv()` takes the one credential the environment names, and refuses none or more than one with `usage`.
-The key file is the one `permguard authority keys create` wrote; a private key or a key file others may read is refused.
+The key file is the one `permguard authority keys create` wrote.
 These are the only variables the SDK reads, the same in every Permguard SDK: a SPIFFE ID is named in code, `Credentials.FromSpiffe(socket, spiffeId)`, when the socket gives more than one SVID.
+A secret key file or a private key is read only as the Permguard CLI reads its secret key file: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
+On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
+A given token is an access key's bearer for one data plane: it must be an access token (`typ` `at+jwt`) without `cnf`, whose `aud` is the `resource`, which is required with it; any other is refused before anything is sent.
 
 ```csharp
 // PERMGUARD_PLATFORM_ENDPOINT=https://platform.acme.com:11443
@@ -263,6 +266,7 @@ Compatibility is tied to that versioned interface, not to a server minor version
 
 The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `Permguard/Grpc`, and its shared vectors of identifiers and selectors and its registry of stable codes, in [contracts](contracts).
 CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, on TLS and mutual TLS, with a certificate and with an access key.
+An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `RequestNonce`, and the answer carries the plane's `Attestation` and each decision's `Context.Evidence`; the discovery document carries the version, lifecycle, limits and response signing.
 The temporal interface, `permguard.api.pdp.temporal.v1alpha1`, is not covered by this SDK.
 

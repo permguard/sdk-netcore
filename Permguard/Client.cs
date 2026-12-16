@@ -93,12 +93,41 @@ public sealed class Client : IAsyncDisposable
                         $"the token is asked at the Authority Plane the Platform Plane names: set ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
                 tokens = new TokenSource(credentials, resource, new PlatformPlane(platform, trust), trust);
                 break;
-            case TokenCredentials token when resource is not null &&
-                                            Jwt.Claims(token.Token) is { } claims && claims.TryGetProperty("aud", out var aud) &&
-                                            aud.GetString() != resource:
-                throw Refusal.Usage($"the token given is not for {resource}");
+            case TokenCredentials token:
+                CheckGivenToken(token.Token, resource);
+                break;
         }
         return new Caller(endpoint, credentials, tokens, trust, options.ExpectIdentifier ? resource : null);
+    }
+
+    /// <summary>
+    /// Refuses a given token that is not an access key's bearer for <paramref name="resource"/>, which is required:
+    /// an access token (<c>typ</c> <c>at+jwt</c>), bound to no key (no <c>cnf</c>), whose <c>aud</c> is the resource;
+    /// refused before anything is sent, as in every Permguard SDK.
+    /// </summary>
+    private static void CheckGivenToken(string token, string? resource)
+    {
+        if (resource is null)
+        {
+            throw Refusal.Usage(
+                "a given token is a bearer for one Data Plane: set ClientOptions.Resource, against which its audience is checked before it is sent");
+        }
+        if (Jwt.Header(token) is not { } header || Jwt.Claims(token) is not { } claims ||
+            !header.TryGetProperty("typ", out var type) || type.ValueKind != System.Text.Json.JsonValueKind.String ||
+            type.GetString() != "at+jwt")
+        {
+            throw Refusal.Usage("the token given is not an access token, a JWT of `typ` at+jwt");
+        }
+        if (claims.TryGetProperty("cnf", out _))
+        {
+            throw Refusal.Usage(
+                "the token given is bound to a key (`cnf`): only an access key's bearer is given; a credential with a key gets its own tokens");
+        }
+        if (!claims.TryGetProperty("aud", out var aud) || aud.ValueKind != System.Text.Json.JsonValueKind.String ||
+            aud.GetString() != resource)
+        {
+            throw Refusal.Usage($"the token given is not for {resource}: its `aud` names another destination");
+        }
     }
 
     private static string? Variable(string name) =>

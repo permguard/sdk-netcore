@@ -96,9 +96,9 @@ internal sealed class HttpTransport : ITransport
                     payload = await JsonSerializer.DeserializeAsync<HttpError>(
                         limited, Json.Options, cancellationToken).ConfigureAwait(false);
                 }
-                catch (JsonException)
+                catch (Exception decoding) when (decoding is JsonException or InvalidDataException)
                 {
-                    // A proxy may return a non-JSON error; the status remains useful.
+                    // A proxy may return a non-JSON error, or a long one; the status remains useful.
                 }
                 var challenged = ChallengeError.Match(challenge) is { Success: true } named ? named.Groups[1].Value : null;
                 throw new Refusal(
@@ -110,9 +110,19 @@ internal sealed class HttpTransport : ITransport
                     (int)response.StatusCode);
             }
 
-            return await JsonSerializer.DeserializeAsync<T>(limited, Json.Options, cancellationToken)
-                       .ConfigureAwait(false)
-                   ?? throw new InvalidDataException("Permguard returned an empty JSON response.");
+            try
+            {
+                return await JsonSerializer.DeserializeAsync<T>(limited, Json.Options, cancellationToken)
+                           .ConfigureAwait(false)
+                       ?? throw new InvalidDataException("the answer is empty");
+            }
+            catch (Exception decoding) when (decoding is JsonException or InvalidDataException)
+            {
+                // An answer that does not read as the contract's: never a server not reached.
+                throw new Refusal(Refusal.Unavailable, Codes.MalformedResponse,
+                    $"the data plane's answer does not read: {decoding.Message}", (int)response.StatusCode,
+                    innerException: decoding);
+            }
         }
     }
 

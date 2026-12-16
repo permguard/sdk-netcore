@@ -152,7 +152,7 @@ internal sealed class AttestationFiles(string certificate, string key)
             if (held is not null && stamp == now) return held;
         }
         var chain = CredentialFiles.ReadPublic(certificate, "the certificate file");
-        var keyPem = CredentialFiles.ReadPrivate(key, "the key file");
+        var keyPem = CredentialFiles.ReadPrivate(key, "the private key");
         var read = Attested.FromPem(chain, keyPem, certificate);
         lock (gate)
         {

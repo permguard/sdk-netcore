@@ -124,6 +124,16 @@ public sealed class EvidenceTests
         }
     }
 
+    /// <summary>An answer that does not read as the contract's is malformed_response, class unavailable, in every SDK.</summary>
+    [Fact]
+    public async Task AnAnswerThatDoesNotReadIsAMalformedResponse()
+    {
+        using var http = new HttpClient(new AnsweringHandler("not the contract's answer"));
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(new EvaluateRequest("z", "l")));
+        Assert.Equal((Refusal.Unavailable, Codes.MalformedResponse), (refusal.ErrorClass, refusal.Code));
+    }
+
     private sealed class AnsweringHandler(string answer) : HttpMessageHandler
     {
         internal string Seen { get; private set; } = "";
