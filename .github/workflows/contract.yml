@@ -32,6 +32,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      # The pinned commit's build generates its gRPC code with protoc, which the runner lacks.
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: The pinned Permguard, built when the pin is a commit
         run: |
           pin="$(tr -d '[:space:]' < PERMGUARD_CONTRACT)"
