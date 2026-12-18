@@ -308,6 +308,53 @@ public sealed class CredentialTests : IDisposable
             new ClientOptions { Credentials = Credentials.FromToken(given), CaFile = pki.CaFile })).Code);
     }
 
+    /// <summary>
+    /// Attestation, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI names, permitted or
+    /// excluded, is refused before any connection, naming the file and the DNS form; a CA constrained to DNS names is
+    /// trusted as any other, and a call goes through it.
+    /// </summary>
+    [Fact]
+    public async Task ACaFileThatConstrainsUriNamesIsRefused()
+    {
+        foreach (var list in new[] { 0, 1 })
+        {
+            using var constrained = new TestPki(NameConstraints(list, 6, "acme.com"));
+            var refusal = Assert.Throws<Refusal>(() => new PdpClient("https://localhost:7443",
+                new ClientOptions { CaFile = constrained.CaFile }));
+            Assert.Equal(Codes.Usage, refusal.Code);
+            foreach (var says in new[] { constrained.CaFile, "constrains URI names", "DNS:<domain>" })
+                Assert.Contains(says, refusal.Message);
+        }
+        // The listener's certificate names `localhost`, inside the DNS subtree, and the data plane's identifier as its
+        // URI SAN, which a DNS subtree leaves alone: proved with ExpectIdentifier.
+        using var dns = new TestPki(NameConstraints(0, 2, "localhost"));
+        await using var fake = await FakePermguard.StartAsync(dns, mtls: false, serverUri: FakePermguard.Resource);
+        var given = $"{Base64Url.Encode("""{"alg":"EdDSA","typ":"at+jwt"}"""u8)}.{Base64Url.Encode(Encoding.UTF8.GetBytes($$"""{"aud":"{{FakePermguard.Resource}}"}"""))}.c2ln";
+        await using var client = new PdpClient($"https://localhost:{fake.Data}", new ClientOptions
+        {
+            Resource = FakePermguard.Resource,
+            Credentials = Credentials.FromToken(given),
+            CaFile = dns.CaFile,
+            ExpectIdentifier = true,
+            Timeout = TimeSpan.FromSeconds(20),
+        });
+        Assert.True((await client.EvaluateAsync(Ask())).Decision);
+    }
+
+    /// <summary>The DER of a NameConstraints with one subtree, permitted (list 0) or excluded (list 1), of the GeneralName tag given.</summary>
+    private static byte[] NameConstraints(int list, int name, string value)
+    {
+        var writer = new System.Formats.Asn1.AsnWriter(System.Formats.Asn1.AsnEncodingRules.DER);
+        using (writer.PushSequence())
+        using (writer.PushSequence(new System.Formats.Asn1.Asn1Tag(System.Formats.Asn1.TagClass.ContextSpecific, list, true)))
+        using (writer.PushSequence())
+        {
+            writer.WriteCharacterString(System.Formats.Asn1.UniversalTagNumber.IA5String, value,
+                new System.Formats.Asn1.Asn1Tag(System.Formats.Asn1.TagClass.ContextSpecific, name));
+        }
+        return writer.Encode();
+    }
+
     /// <summary>SPIFFE: the SVID the Workload API gives is the credential, its SPIFFE ID the `client_id`, the one named when it gives several.</summary>
     [Fact]
     public async Task AnSvidFromTheWorkloadApiIsTheCredential()

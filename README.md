@@ -244,6 +244,8 @@ When the certificate or the SVID rotates, the client asks a new token and opens 
 A credential is presented only over TLS: an `http://` or `grpc://` endpoint with a credential is refused.
 
 The servers are trusted by their DNS name, under the system's authorities or those of `CaFile`.
+`CaFile` refuses, with `usage` before any connection, an authority whose name constraints state a URI subtree, permitted or excluded.
+TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an attestation CA.
 With `ExpectIdentifier` the Data Plane must also show `Resource` as its certificate's URI SAN, on every connection, HTTP and gRPC, so a decision is proved to come from that Plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The client connects to every Plane itself and reads no proxy from the environment (`HTTPS_PROXY`, `HTTP_PROXY`): a connection is what its listener's profile, its attestation and its DPoP nonce belong to.
 

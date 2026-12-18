@@ -26,11 +26,13 @@ internal sealed class TestPki : IDisposable
 {
     private readonly ECDsa caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-    internal TestPki()
+    /// <summary>A test CA; <paramref name="nameConstraints"/>, the DER of a NameConstraints, is its critical name constraints when given.</summary>
+    internal TestPki(byte[]? nameConstraints = null)
     {
         Directory = System.IO.Directory.CreateTempSubdirectory("pg-sdk-").FullName;
         var request = new CertificateRequest("CN=test attestation CA", caKey, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        if (nameConstraints is not null) request.CertificateExtensions.Add(new X509Extension("2.5.29.30", nameConstraints, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
         request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
         Ca = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));

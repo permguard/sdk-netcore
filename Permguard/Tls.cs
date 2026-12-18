@@ -1,6 +1,7 @@
 // Copyright (c) 2022 Nitro Agility S.r.l.
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Formats.Asn1;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -44,6 +45,59 @@ internal sealed class TlsTrust
             throw Refusal.Usage($"the CA file {caFile} does not read: {error.Message}", error);
         }
         if (anchors.Count == 0) throw Refusal.Usage($"the CA file {caFile} holds no certificate");
+        foreach (var anchor in anchors) CheckNoUriSubtree(caFile, anchor);
+    }
+
+    /// <summary>
+    /// Refuses an authority whose name constraints state a URI subtree, permitted or excluded, naming the DNS form to
+    /// use (<c>req1-iam-community.md</c> Attestation, 1. Create the CA, as the server's own check): a TLS client
+    /// refuses every certificate with a URI SAN under a URI subtree, so no Plane serving its attestation could be
+    /// reached. Never stripped, never skipped.
+    /// </summary>
+    internal static void CheckNoUriSubtree(string caFile, X509Certificate2 certificate)
+    {
+        bool constrainsUris;
+        try
+        {
+            constrainsUris = ConstrainsUris(certificate);
+        }
+        catch (AsnContentException error)
+        {
+            throw Refusal.Usage($"the CA file {caFile}: the name constraints of `{certificate.Subject}` do not read", error);
+        }
+        if (constrainsUris)
+        {
+            throw Refusal.Usage($"the CA file {caFile}: `{certificate.Subject}` constrains URI names, which TLS clients " +
+                "cannot verify: every certificate with a URI SAN under it is refused, so no Plane serving its " +
+                "attestation could be reached; limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`");
+        }
+    }
+
+    /// <summary>
+    /// Whether a certificate's name constraints (RFC 5280, section 4.2.1.10) hold a <c>uniformResourceIdentifier</c>
+    /// subtree: NameConstraints ::= SEQUENCE { permittedSubtrees [0] GeneralSubtrees OPTIONAL, excludedSubtrees [1]
+    /// GeneralSubtrees OPTIONAL }, each GeneralSubtree a SEQUENCE whose base, a GeneralName, is a URI under tag [6].
+    /// </summary>
+    internal static bool ConstrainsUris(X509Certificate2 certificate)
+    {
+        if (certificate.Extensions["2.5.29.30"] is not { } extension) return false;
+        var uri = new Asn1Tag(TagClass.ContextSpecific, 6);
+        var reader = new AsnReader(extension.RawData, AsnEncodingRules.DER);
+        var constraints = reader.ReadSequence();
+        reader.ThrowIfNotEmpty();
+        while (constraints.HasData)
+        {
+            var tag = constraints.PeekTag();
+            if (tag.TagClass != TagClass.ContextSpecific || tag.TagValue > 1)
+                throw new AsnContentException("a name constraint is a permitted or an excluded subtree list");
+            var subtrees = constraints.ReadSequence(tag);
+            while (subtrees.HasData)
+            {
+                var subtree = subtrees.ReadSequence();
+                if (subtree.PeekTag().HasSameClassAndValue(uri)) return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
