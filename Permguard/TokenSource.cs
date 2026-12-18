@@ -50,6 +50,9 @@ internal sealed class TokenSource
     private const string TokenPath = "/authority/v1/token";
     private const int MaximumBytes = 64 * 1024;
 
+    /// <summary>The Authority Plane's token endpoint at <paramref name="authority"/>: the URL a token request's DPoP proof names.</summary>
+    internal static string TokenUrl(Uri authority) => authority.GetLeftPart(UriPartial.Path).TrimEnd('/') + TokenPath;
+
     private readonly Credentials credentials;
     private readonly string resource;
     private readonly PlatformPlane platform;
@@ -151,7 +154,7 @@ internal sealed class TokenSource
             throw Refusal.Usage(
                 $"{resource} is not of the org and partition of {record.Platform}: its Authority Plane gives it no token");
         }
-        var url = record.AuthorityUrl.GetLeftPart(UriPartial.Path).TrimEnd('/') + TokenPath;
+        var url = TokenUrl(record.AuthorityUrl);
         var proofKey = profile == TokenProfile.Dpop ? attested?.ProofKey ?? bound : null;
         var form = new List<KeyValuePair<string, string>>
         {

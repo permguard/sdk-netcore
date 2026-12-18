@@ -18,16 +18,11 @@ internal sealed class GrpcTransport : ITransport
 
     internal GrpcTransport(Uri endpoint, ClientOptions options, Caller caller)
     {
-        if (endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-            endpoint.UserInfo.Length != 0)
-            throw new ArgumentException(
-                "gRPC Permguard endpoint must not contain credentials, a path, query, or fragment.");
         var given = options.GrpcChannelOptions;
 
         var scheme = endpoint.Scheme.Equals("grpcs", StringComparison.OrdinalIgnoreCase) ? "https" : "http";
         var address = new Uri($"{scheme}://{endpoint.Authority}");
-        // A proof's `htu` on gRPC: `https://<host>:<port>/<service>/<method>` (What a Plane checks).
-        proofAddress = $"https://{endpoint.Authority}";
+        proofAddress = ProofAddress(endpoint);
         this.caller = caller;
         headers = options.Headers;
         channels = new Rotating<GrpcChannel>(attested =>
@@ -37,6 +32,23 @@ internal sealed class GrpcTransport : ITransport
             return GrpcChannel.ForAddress(address, channelOptions);
         }, options.Timeout);
     }
+
+    /// <summary>
+    /// The address a gRPC call's DPoP proof names, on TLS whatever the endpoint's scheme says: a proof's <c>htu</c> on
+    /// gRPC is <c>https://&lt;host&gt;:&lt;port&gt;/&lt;service&gt;/&lt;method&gt;</c> (What a Plane checks). A gRPC endpoint names no
+    /// path, credentials, query or fragment.
+    /// </summary>
+    internal static string ProofAddress(Uri endpoint)
+    {
+        if (endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
+            endpoint.UserInfo.Length != 0)
+            throw new ArgumentException(
+                "gRPC Permguard endpoint must not contain credentials, a path, query, or fragment.");
+        return $"https://{endpoint.Authority}";
+    }
+
+    /// <summary>The URL a gRPC call of <paramref name="path"/>, <c>/&lt;service&gt;/&lt;method&gt;</c>, signs.</summary>
+    internal static string UrlOf(string proofAddress, string path) => proofAddress + path;
 
     public Task<EvaluateResponse> EvaluateAsync(
         EvaluateRequest request, bool many, DateTime deadline, CancellationToken cancellationToken)
@@ -74,7 +86,7 @@ internal sealed class GrpcTransport : ITransport
             var metadata = new Metadata();
             foreach (var header in headers) metadata.Add(header.Key.ToLowerInvariant(), header.Value);
             var proved = false;
-            foreach (var (name, value) in await caller.HeadersAsync(showing, "POST", proofAddress + Service + method,
+            foreach (var (name, value) in await caller.HeadersAsync(showing, "POST", UrlOf(proofAddress, Service + method),
                          nonce, cancellationToken).ConfigureAwait(false))
             {
                 metadata.Add(name, value);

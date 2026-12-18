@@ -21,14 +21,7 @@ internal sealed class HttpTransport : ITransport
 
     internal HttpTransport(Uri endpoint, ClientOptions options, Caller caller)
     {
-        if (endpoint.AbsolutePath != "/" || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-            endpoint.UserInfo.Length != 0)
-        {
-            throw new ArgumentException(
-                "HTTP Permguard endpoint must not contain credentials, a path, query, or fragment.");
-        }
-
-        baseAddress = endpoint.GetLeftPart(UriPartial.Authority);
+        baseAddress = BaseAddress(endpoint);
         this.caller = caller;
         headers = options.Headers;
         // HTTP/2 over TLS: one connection to the Data Plane that every call and its nonce retry share, so the nonce
@@ -42,6 +35,23 @@ internal sealed class HttpTransport : ITransport
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
         }, options.Timeout);
     }
+
+    /// <summary>
+    /// Where an HTTP endpoint's calls go: its scheme, host and port, and the path a gateway serves the Data Plane under,
+    /// written without its trailing <c>/</c>. Credentials, a query and a fragment are refused.
+    /// </summary>
+    internal static string BaseAddress(Uri endpoint)
+    {
+        if (endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
+        {
+            throw new ArgumentException(
+                "HTTP Permguard endpoint must not contain credentials, a query, or a fragment.");
+        }
+        return endpoint.GetLeftPart(UriPartial.Authority) + endpoint.AbsolutePath.TrimEnd('/');
+    }
+
+    /// <summary>The URL of the call of <paramref name="path"/>, the one its DPoP proof's <c>htu</c> names.</summary>
+    internal static string UrlOf(string baseAddress, string path) => baseAddress + path;
 
     public Task<EvaluateResponse> EvaluateAsync(
         EvaluateRequest request, bool many, DateTime deadline, CancellationToken cancellationToken) =>
@@ -60,11 +70,12 @@ internal sealed class HttpTransport : ITransport
         if (renewed) nonce = null;
         for (var attempt = 0; ; attempt++)
         {
-            using var request = new HttpRequestMessage(method, path);
+            var url = UrlOf(baseAddress, path);
+            using var request = new HttpRequestMessage(method, url);
             request.Headers.Accept.ParseAdd("application/json");
             foreach (var header in headers) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
             var proved = false;
-            foreach (var (name, value) in await caller.HeadersAsync(showing, method.Method, baseAddress + path, nonce,
+            foreach (var (name, value) in await caller.HeadersAsync(showing, method.Method, url, nonce,
                          cancellationToken).ConfigureAwait(false))
             {
                 request.Headers.TryAddWithoutValidation(name, value);

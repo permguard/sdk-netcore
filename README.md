@@ -191,6 +191,8 @@ var configuration = await client.GetConfigurationAsync();
 | `Headers`            | static headers, also sent as gRPC metadata; never `authorization` or `dpop`                                              |
 | `GrpcChannelOptions` | the gRPC channel's options, such as its message sizes; never a handler: the client makes every connection                |
 
+An `http://` or `https://` endpoint may also name a path, where a gateway serves the data plane: `https://gateway.acme.example/billing` sends every call below `/billing`, and its DPoP proofs name that URL; a `grpc://` or `grpcs://` endpoint names none.
+
 Every call also takes a `CancellationToken`.
 `GetConfigurationAsync` reads the data plane's discovery document.
 
@@ -235,6 +237,7 @@ A certificate or an SVID is always offered on the wire, and the client learns th
 A token is renewed when a third of its lifetime is left, never past the certificate's end; while the Authority Plane cannot give another, the one held serves until it expires.
 A token is held only when it is the one asked: of the profile asked, bound to the key or certificate asked, for `Resource`, from the issuer the Platform Plane publishes.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
+Its proofs follow Permguard's DPoP vectors, `contracts/vectors/dpop.json`: an EC P-256 or P-384 key signs `ES256` or `ES384`, an RSA key `PS256`, and nothing else: the vectors' `RS256` proof and `EdDSA` proofs are asserted not produced, an Ed25519 attestation refused since .NET signs no Ed25519 key.
 Over HTTPS the client speaks HTTP/2, one connection to the data plane that every call shares; .NET tells no client which connection a request took, so a connection it replaced costs one retry.
 When the Authority Plane binds every token, as under `regulated`, an access key binds a key the client generates and keeps in memory.
 When the certificate or the SVID rotates, the client asks a new token and opens new connections with it.
@@ -265,7 +268,7 @@ They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `
 This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor version.
 
-The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `Permguard/Grpc`, and its shared vectors of identifiers and selectors and its registry of stable codes, in [contracts](contracts).
+The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `Permguard/Grpc`, and its shared vectors of identifiers, selectors and DPoP proofs and its registry of stable codes, in [contracts](contracts).
 CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, on TLS and mutual TLS, with a certificate and with an access key.
 An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `RequestNonce`, and the answer carries the plane's `Attestation` and each decision's `Context.Evidence`; the discovery document carries the version, lifecycle, limits and response signing.

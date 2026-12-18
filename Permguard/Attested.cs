@@ -64,6 +64,9 @@ internal sealed class Attested
             throw Refusal.Usage($"{source}: the certificate's PEM does not read: {error.Message}", error);
         }
         if (certificates.Count == 0) throw Refusal.Usage($"{source}: the file holds no certificate");
+        // Before its key is read, which .NET cannot do for Ed25519: the reason, not a parse failure.
+        if (certificates[0].PublicKey.Oid.Value == ProofKey.Ed25519)
+            throw Refusal.Usage($"{source}: {ProofKey.Ed25519Refused}");
         X509Certificate2 leaf;
         try
         {
@@ -95,6 +98,8 @@ internal sealed class Attested
         {
             foreach (var der in chain) certificates.Add(new X509Certificate2(der));
             if (certificates.Count == 0) throw Refusal.Usage($"{source}: the SVID holds no certificate");
+            if (certificates[0].PublicKey.Oid.Value == ProofKey.Ed25519)
+                throw Refusal.Usage($"{source}: {ProofKey.Ed25519Refused}");
             if (certificates[0].GetECDsaPublicKey() is not null)
             {
                 var key = ECDsa.Create();

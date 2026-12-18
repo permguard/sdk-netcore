@@ -119,6 +119,26 @@ public sealed class ClientTests
         Assert.Throws<ArgumentException>(() => new PdpClient("http://user:secret@pdp.example"));
     }
 
+    /// <summary>
+    /// An HTTP endpoint may name the path a gateway serves the Data Plane under: every call goes below it, its trailing
+    /// <c>/</c> left out. A gRPC endpoint names no path, and no endpoint a query.
+    /// </summary>
+    [Fact]
+    public async Task AnHttpEndpointPathIsWhereItsCallsGo()
+    {
+        var handler = new StubHandler();
+        using var http = new HttpClient(handler);
+        await using var client = new PdpClient("http://pdp.example/billing/", new ClientOptions
+        {
+            TestHttpClient = http,
+            Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
+        });
+        await client.EvaluateAsync(Request());
+        Assert.Equal(new[] { "/billing/access/v1/evaluation" }, handler.Paths);
+        Assert.Throws<ArgumentException>(() => new PdpClient("grpc://pdp.example:7443/billing"));
+        Assert.Throws<ArgumentException>(() => new PdpClient("http://pdp.example/billing?x=1"));
+    }
+
     /// <summary>A handler that never answers.</summary>
     private sealed class SilentHandler : HttpMessageHandler
     {
