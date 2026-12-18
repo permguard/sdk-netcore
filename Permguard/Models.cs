@@ -40,6 +40,11 @@ public sealed record EvaluationOptions
 
 public sealed record EvaluateRequest(string Zone, string Ledger)
 {
+    /// <summary>
+    /// The tenant the zone belongs to: <c>administration</c>, <c>application</c> or a UUID in lower case;
+    /// <c>application</c> when left out. The zone is looked for among that tenant's alone.
+    /// </summary>
+    public string? Tenant { get; init; }
     public string? Profile { get; init; }
     public Entity? Subject { get; init; }
     public Entity? Resource { get; init; }

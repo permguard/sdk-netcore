@@ -7,10 +7,16 @@ using PdpAction = Permguard.Action;
 var endpoint = args.FirstOrDefault()
     ?? Environment.GetEnvironmentVariable("PERMGUARD_PDP_URL")
     ?? "grpc://localhost:7443";
-await using var client = new Client(endpoint);
+// With the Data Plane's identifier, the client signs in with the one credential the environment names, and
+// gets its token at the Authority Plane PERMGUARD_PLATFORM_ENDPOINT's Platform Plane names; without it, it
+// asks a development Data Plane that asks no credential.
+var dataPlane = Environment.GetEnvironmentVariable("PERMGUARD_DATA_PLANE");
 
 try
 {
+    await using var client = new Client(endpoint, dataPlane is null
+        ? new ClientOptions()
+        : new ClientOptions { Resource = dataPlane, Credentials = Credentials.FromEnv() });
     var response = await client.EvaluateAsync(new EvaluateRequest("acme", "main-ledger")
     {
         Subject = new Entity("User", "alice"),

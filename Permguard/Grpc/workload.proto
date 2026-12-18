@@ -1,0 +1,37 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// The part of the SPIFFE Workload API (SPIFFE Workload API, section 5) this SDK reads: the X.509-SVIDs a
+// workload is entitled to. Only the X.509-SVID is read: a JWT-SVID is a bearer, refused for workloads.
+// The messages, their fields and the service are the standard's, without a package, so the call is
+// `/SpiffeWorkloadAPI/FetchX509SVID`; the fields this SDK does not read are left out, which protobuf
+// skips on the wire.
+
+syntax = "proto3";
+
+option csharp_namespace = "Permguard.Internal.Spiffe";
+
+service SpiffeWorkloadAPI {
+  // The SVIDs, sent again each time they rotate; the SDK reads the first message.
+  rpc FetchX509SVID(X509SVIDRequest) returns (stream X509SVIDResponse);
+}
+
+message X509SVIDRequest {}
+
+message X509SVIDResponse {
+  // Every SVID the workload is entitled to.
+  repeated X509SVID svids = 1;
+}
+
+message X509SVID {
+  // The SPIFFE ID of the SVID.
+  string spiffe_id = 1;
+  // The certificates, ASN.1 DER one after the other, the SVID first.
+  bytes x509_svid = 2;
+  // The key, PKCS#8 DER.
+  bytes x509_svid_key = 3;
+  // The trust bundle of its trust domain, ASN.1 DER.
+  bytes bundle = 4;
+  // A hint the agent gives to tell SVIDs apart.
+  string hint = 5;
+}

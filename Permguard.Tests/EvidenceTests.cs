@@ -50,13 +50,50 @@ public sealed class EvidenceTests
         var handler = new AnsweringHandler(
             """{"decision":true,"context":{"id":"d-1","evidence":{"mode":"required","status":"recorded","record_id":"rec-1","position":{"host_id":"h","run":"r","sequence":"7"}}},"attestation":{"protected":"p","payload":"b","signature":"s"}}""");
         using var http = new HttpClient(handler);
-        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
         var fromHttp = await client.EvaluateAsync(request);
         Assert.Contains($"\"request_nonce\":\"{Nonce}\"", handler.Seen, StringComparison.Ordinal);
         Assert.Equal(ExpectedEvidence, fromHttp.Context?.Evidence);
         Assert.Equal(ExpectedAttestation, fromHttp.Attestation);
         await client.EvaluateAsync(new Permguard.EvaluateRequest("z", "l"));
         Assert.DoesNotContain("request_nonce", handler.Seen, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// BUG-0355: an empty nonce, profile or evaluation request id is sent as it is on both transports,
+    /// so the plane refuses it over gRPC as over HTTP rather than take it for none and answer unsigned.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyNonceProfileAndRequestIdAreSentOnBothTransports()
+    {
+        var request = new Permguard.EvaluateRequest("z", "l")
+        {
+            Profile = "",
+            RequestNonce = "",
+            Evaluations = [new Evaluation { RequestId = "" }],
+        };
+
+        await using var server = await SigningServer.StartAsync();
+        await using (var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://")))
+        {
+            await grpc.EvaluateAsync(request);
+            var seen = server.Pdp.Seen!;
+            Assert.True(seen.HasRequestNonce && seen.RequestNonce.Length == 0, "gRPC nonce");
+            Assert.True(seen.HasProfile && seen.Profile.Length == 0, "gRPC profile");
+            Assert.True(seen.Evaluations.Single().HasRequestId, "gRPC evaluation request id");
+            await grpc.EvaluateAsync(new Permguard.EvaluateRequest("z", "l") { Evaluations = [new Evaluation()] });
+            seen = server.Pdp.Seen!;
+            Assert.False(seen.HasRequestNonce || seen.HasProfile || seen.Evaluations.Single().HasRequestId,
+                "gRPC: absent stays absent");
+        }
+
+        var handler = new AnsweringHandler("""{"decision":true}""");
+        using var http = new HttpClient(handler);
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
+        await client.EvaluateAsync(request);
+        Assert.Contains("\"request_nonce\":\"\"", handler.Seen, StringComparison.Ordinal);
+        Assert.Contains("\"profile\":\"\"", handler.Seen, StringComparison.Ordinal);
+        Assert.Contains("\"request_id\":\"\"", handler.Seen, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -71,7 +108,7 @@ public sealed class EvidenceTests
         var handler = new AnsweringHandler(
             """{"interface":"permguard.api.pdp.native.v1","pdp":"permguard","endpoints":{"evaluation":"/access/v1/evaluation","evaluations":"/access/v1/evaluations"},"capabilities":["http"],"store_scope":{"in":"request","zone":"zone","ledger":"ledger","profile":"profile"},"version":"0.1.33","component":"data-plane","state":"serving","stage":"v1","limits":{"max_evaluations":64},"response_signing":{"state":"optional","validity_seconds":300,"clock_skew_seconds":30}}""");
         using var http = new HttpClient(handler);
-        await using var client = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = http });
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
 
         foreach (var held in new[] { await grpc.GetConfigurationAsync(), await client.GetConfigurationAsync() })
         {
@@ -85,6 +122,16 @@ public sealed class EvidenceTests
                 new ResponseSigning("optional") { ValiditySeconds = 300, ClockSkewSeconds = 30 },
                 held.ResponseSigning);
         }
+    }
+
+    /// <summary>An answer that does not read as the contract's is malformed_response, class unavailable, in every SDK.</summary>
+    [Fact]
+    public async Task AnAnswerThatDoesNotReadIsAMalformedResponse()
+    {
+        using var http = new HttpClient(new AnsweringHandler("not the contract's answer"));
+        await using var client = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = http });
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(new EvaluateRequest("z", "l")));
+        Assert.Equal((Refusal.Unavailable, Codes.MalformedResponse), (refusal.ErrorClass, refusal.Code));
     }
 
     private sealed class AnsweringHandler(string answer) : HttpMessageHandler
@@ -138,10 +185,12 @@ public sealed class EvidenceTests
     private sealed class SigningPdp : PolicyDecisionPoint.PolicyDecisionPointBase
     {
         internal string? SeenNonce { get; private set; }
+        internal Proto.EvaluateRequest? Seen { get; private set; }
 
         public override Task<Proto.EvaluateResponse> Evaluate(Proto.EvaluateRequest request, ServerCallContext context)
         {
             SeenNonce = request.RequestNonce;
+            Seen = request;
             return Task.FromResult(new Proto.EvaluateResponse
             {
                 Decision = true,

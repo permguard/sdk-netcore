@@ -28,7 +28,7 @@ public sealed class ClientTests
         using var http = new HttpClient(handler);
         await using var client = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = http,
+            TestHttpClient = http,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
 
@@ -45,7 +45,26 @@ public sealed class ClientTests
         }, handler.Paths);
         Assert.Contains("\"partition_inputs\":{}", handler.EvaluationJson);
         Assert.Contains("\"evaluations_semantic\":\"execute_all\"", handler.EvaluationJson);
+        Assert.DoesNotContain("\"tenant\"", handler.EvaluationJson);
         Assert.Equal("acme", handler.Tenant);
+
+        // The tenant beside the zone goes in the payload, as written.
+        await client.EvaluateAsync(Request() with { Tenant = Elsewhere });
+        Assert.Contains($"\"tenant\":\"{Elsewhere}\"", handler.EvaluationJson);
+    }
+
+    /// <summary>A tenant other than <c>application</c>, which the test planes hold nothing of.</summary>
+    private const string Elsewhere = "0198f2aa-0000-7000-8000-000000000077";
+
+    [Fact]
+    public async Task GrpcSendsTheTenantBesideTheZone()
+    {
+        await using var server = await GrpcServer.StartAsync();
+        await using var client = new PdpClient(server.Endpoint.Replace("http://", "grpc://"));
+
+        Assert.True((await client.EvaluateAsync(Request())).Decision);
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request() with { Tenant = Elsewhere }));
+        Assert.Equal(Codes.LedgerNotServed, refusal.Code);
     }
 
     [Fact]
@@ -89,7 +108,7 @@ public sealed class ClientTests
         using var http = new HttpClient(handler);
         await using var client = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = http,
+            TestHttpClient = http,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
 
@@ -98,6 +117,26 @@ public sealed class ClientTests
         Assert.Equal("conflict", conflict.ErrorClass);
         Assert.Equal(409, conflict.HttpStatus);
         Assert.Throws<ArgumentException>(() => new PdpClient("http://user:secret@pdp.example"));
+    }
+
+    /// <summary>
+    /// An HTTP endpoint may name the path a gateway serves the Data Plane under: every call goes below it, its trailing
+    /// <c>/</c> left out. A gRPC endpoint names no path, and no endpoint a query.
+    /// </summary>
+    [Fact]
+    public async Task AnHttpEndpointPathIsWhereItsCallsGo()
+    {
+        var handler = new StubHandler();
+        using var http = new HttpClient(handler);
+        await using var client = new PdpClient("http://pdp.example/billing/", new ClientOptions
+        {
+            TestHttpClient = http,
+            Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
+        });
+        await client.EvaluateAsync(Request());
+        Assert.Equal(new[] { "/billing/access/v1/evaluation" }, handler.Paths);
+        Assert.Throws<ArgumentException>(() => new PdpClient("grpc://pdp.example:7443/billing"));
+        Assert.Throws<ArgumentException>(() => new PdpClient("http://pdp.example/billing?x=1"));
     }
 
     /// <summary>A handler that never answers.</summary>
@@ -131,12 +170,12 @@ public sealed class ClientTests
         await using var server = await GrpcServer.StartAsync();
         using var silentHttp = new HttpClient(new SilentHandler());
         var quick = TimeSpan.FromMilliseconds(300);
-        await using var http = new PdpClient("http://pdp.example", new ClientOptions { HttpClient = silentHttp, Timeout = quick });
+        await using var http = new PdpClient("http://pdp.example", new ClientOptions { TestHttpClient = silentHttp, Timeout = quick });
         await using var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://"), new ClientOptions { Timeout = quick });
         foreach (var client in new[] { http, grpc })
         {
             var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request() with { Ledger = "silent" }));
-            Assert.Equal((Refusal.Unavailable, Refusal.Timeout), (refusal.ErrorClass, refusal.Code));
+            Assert.Equal((Refusal.Unavailable, Codes.Timeout), (refusal.ErrorClass, refusal.Code));
 
             using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
@@ -148,7 +187,77 @@ public sealed class ClientTests
         {
             await using var client = new PdpClient(endpoint, new ClientOptions { Timeout = TimeSpan.FromSeconds(3) });
             var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request()));
-            Assert.Equal((Refusal.Unavailable, Refusal.Unreachable), (refusal.ErrorClass, refusal.Code));
+            Assert.Equal((Refusal.Unavailable, Codes.ConnectFailed), (refusal.ErrorClass, refusal.Code));
+        }
+    }
+
+    /// <summary>
+    /// A loopback listener that hands every connection it accepts to <paramref name="serve"/>, until
+    /// disposed.
+    /// </summary>
+    private static System.Net.Sockets.TcpListener Misbehaving(Func<System.Net.Sockets.TcpClient, Task> serve)
+    {
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                System.Net.Sockets.TcpClient connection;
+                try
+                {
+                    connection = await listener.AcceptTcpClientAsync();
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                _ = Task.Run(async () =>
+                {
+                    using (connection)
+                    {
+                        try { await serve(connection); } catch (Exception) { /* The client may hang up first. */ }
+                    }
+                });
+            }
+        });
+        return listener;
+    }
+
+    /// <summary>
+    /// BUG-0284: a peer that accepts the connection and closes it, and a TLS call to a port that
+    /// speaks plaintext, never answer the call: the same refusal as a data plane that cannot be
+    /// reached, on both transports.
+    /// </summary>
+    [Fact]
+    public async Task APeerThatClosesOrSpeaksNoTlsIsTheSameRefusalOnBothTransports()
+    {
+        var closing = Misbehaving(_ => Task.CompletedTask);
+        var plaintext = Misbehaving(async connection =>
+        {
+            var stream = connection.GetStream();
+            await stream.ReadAsync(new byte[4096]);
+            await stream.WriteAsync("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+        });
+        try
+        {
+            var closingPort = ((IPEndPoint)closing.LocalEndpoint).Port;
+            var plaintextPort = ((IPEndPoint)plaintext.LocalEndpoint).Port;
+            foreach (var endpoint in new[]
+                     {
+                         $"http://127.0.0.1:{closingPort}", $"grpc://127.0.0.1:{closingPort}",
+                         $"https://127.0.0.1:{plaintextPort}", $"grpcs://127.0.0.1:{plaintextPort}",
+                     })
+            {
+                await using var client = new PdpClient(endpoint, new ClientOptions { Timeout = TimeSpan.FromSeconds(5) });
+                var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Request()));
+                Assert.Equal((endpoint, Refusal.Unavailable, Codes.ConnectFailed), (endpoint, refusal.ErrorClass, refusal.Code));
+            }
+        }
+        finally
+        {
+            closing.Stop();
+            plaintext.Stop();
         }
     }
 
@@ -165,7 +274,7 @@ public sealed class ClientTests
         using var stubbed = new HttpClient(handler);
         await using var http = new PdpClient("http://pdp.example", new ClientOptions
         {
-            HttpClient = stubbed,
+            TestHttpClient = stubbed,
             Headers = new Dictionary<string, string> { ["x-tenant"] = "acme" },
         });
         await using var grpc = new PdpClient(server.Endpoint.Replace("http://", "grpc://"));
@@ -288,6 +397,15 @@ public sealed class ClientTests
         private static Task<Permguard.Internal.Grpc.V1.EvaluateResponse> Respond(
             Permguard.Internal.Grpc.V1.EvaluateRequest request)
         {
+            if (request.Tenant == Elsewhere)
+            {
+                var notServed = new Metadata
+                {
+                    { "permguard-error-class", "not_found" },
+                    { "permguard-error-code", "ledger_not_served" },
+                };
+                throw new RpcException(new Status(StatusCode.NotFound, "not served"), notServed);
+            }
             if (request.Ledger == "refuse")
             {
                 var trailers = new Metadata
