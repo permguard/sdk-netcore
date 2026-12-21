@@ -190,7 +190,9 @@ internal static class CredentialFiles
     /// secret key file, in its words (The key is the identity, SEC-015): the reader's own file, named, not linked to,
     /// that nobody else may read (<c>chmod 600</c>); or a file root owns that its group may only read
     /// (<c>chmod 440</c>), as an orchestrator mounts a secret for a process that is not root. On Windows, a file named,
-    /// not linked to, whose access list lets nobody but its owner, SYSTEM and the Administrators read it.
+    /// not linked to, whose access list grants nothing to anybody but the reader's user, SYSTEM and the Administrators,
+    /// as Permguard judges it: the reader's user, not the file's owner, which is the Administrators group for a file
+    /// an administrator creates.
     /// </summary>
     internal static string ReadPrivate(string path, string what)
     {
@@ -255,26 +257,46 @@ internal static class CredentialFiles
         return "belongs to another user";
     }
 
+    /// <summary>
+    /// Why a secret's file is open to others on Windows, in the Permguard CLI's words: every principal its access list
+    /// allows anything to besides the reader's user, SYSTEM and the Administrators, who can take any file whatever its
+    /// list says; a file with no list at all is open to everyone. <c>null</c> when it is the reader's alone.
+    /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static string? OpenToOthersOnWindows(string path)
     {
         var security = new FileInfo(path).GetAccessControl();
-        var owner = security.GetOwner(typeof(SecurityIdentifier));
-        SecurityIdentifier[] trusted =
+        using var reader = WindowsIdentity.GetCurrent();
+        SecurityIdentifier?[] allowed =
         [
+            reader.User,
             new(WellKnownSidType.LocalSystemSid, null),
             new(WellKnownSidType.BuiltinAdministratorsSid, null),
         ];
+        var beyond = new SortedSet<string>(StringComparer.Ordinal);
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                (rule.FileSystemRights & FileSystemRights.ReadData) != 0 &&
-                !rule.IdentityReference.Equals(owner) && !trusted.Contains(rule.IdentityReference))
-            {
-                return $"may be read by {rule.IdentityReference.Translate(typeof(NTAccount))}: let its owner alone read it";
-            }
+            if (rule.AccessControlType == AccessControlType.Allow && !allowed.Contains(rule.IdentityReference))
+                beyond.Add(NameOf((SecurityIdentifier)rule.IdentityReference));
         }
-        return null;
+        return beyond.Count == 0
+            ? null
+            : $"may be read by others than its owner ({string.Join(", ", beyond)}): restrict it with " +
+              $"`icacls \"{path}\" /inheritance:r /grant:r \"%USERNAME%:F\"`";
+    }
+
+    /// <summary>A principal's account name, or its SID when it has none this machine knows.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string NameOf(SecurityIdentifier sid)
+    {
+        try
+        {
+            return sid.Translate(typeof(NTAccount)).Value;
+        }
+        catch (IdentityNotMappedException)
+        {
+            return sid.Value;
+        }
     }
 }
 
