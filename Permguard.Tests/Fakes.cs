@@ -208,7 +208,7 @@ internal sealed class FakePermguard : IAsyncDisposable
         return fake;
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -400,7 +400,11 @@ internal static class Proofs
     private static void Assert(string? expected, string? actual) => Xunit.Assert.Equal(expected, actual);
 }
 
-/// <summary>A SPIFFE Workload API on a Unix socket, giving the SVIDs it is handed.</summary>
+/// <summary>
+/// A SPIFFE Workload API giving the SVIDs it is handed: on a Unix socket, or on Windows on loopback TCP. A path there
+/// starts with a drive, and <c>unix://</c> takes a path from <c>/</c>: <c>tcp://</c>, which the client takes on every
+/// system, is the address a test can name.
+/// </summary>
 internal sealed class FakeWorkloadApi : IAsyncDisposable
 {
     private readonly WebApplication application;
@@ -417,15 +421,19 @@ internal sealed class FakeWorkloadApi : IAsyncDisposable
     internal static async Task<FakeWorkloadApi> StartAsync()
     {
         var path = Path.Combine(Path.GetTempPath(), $"pg-{Guid.NewGuid():N}"[..12] + ".sock");
+        var port = OperatingSystem.IsWindows() ? FakePermguard.FreePort() : 0;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
-            kestrel.ListenUnixSocket(path, listen => listen.Protocols = HttpProtocols.Http2));
+        {
+            if (port != 0) kestrel.Listen(IPAddress.Loopback, port, listen => listen.Protocols = HttpProtocols.Http2);
+            else kestrel.ListenUnixSocket(path, listen => listen.Protocols = HttpProtocols.Http2);
+        });
         builder.Services.AddGrpc();
         var application = builder.Build();
         application.MapGrpcService<Agent>();
         await application.StartAsync();
-        return new FakeWorkloadApi(application, $"unix://{path}");
+        return new FakeWorkloadApi(application, port != 0 ? $"tcp://127.0.0.1:{port}" : $"unix://{path}");
     }
 
     private sealed class Agent : Spiffe.SpiffeWorkloadAPI.SpiffeWorkloadAPIBase

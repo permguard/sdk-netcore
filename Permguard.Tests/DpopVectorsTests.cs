@@ -343,6 +343,25 @@ public sealed class DpopVectorsTests
     }
 
     /// <summary>
+    /// The certificate of the DPoP vectors' Ed25519 key, <c>CN=orders</c> with the URI SAN
+    /// <c>permguard://acme.com/global/eu-west-1/application/orders</c>, self-signed by that key, valid from 2026 to
+    /// 2126: <c>openssl req -x509 -new -key &lt;the vector's PKCS#8&gt; -subj /CN=orders -addext subjectAltName=URI:…</c>.
+    /// </summary>
+    private const string Ed25519VectorCertificate = """
+        -----BEGIN CERTIFICATE-----
+        MIIBgDCCATKgAwIBAgIUccGxYz6SHt1W/z6R4d/lMbXfxZcwBQYDK2VwMBExDzAN
+        BgNVBAMMBm9yZGVyczAgFw0yNjAxMDEwMDAwMDBaGA8yMTI2MDEwMTAwMDAwMFow
+        ETEPMA0GA1UEAwwGb3JkZXJzMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7h
+        cvPapiMlrwIaaPcHURqjgZkwgZYwHQYDVR0OBBYEFFsnqlWJF5dw5HV1sWKh3tl7
+        i/xtMB8GA1UdIwQYMBaAFFsnqlWJF5dw5HV1sWKh3tl7i/xtMA8GA1UdEwEB/wQF
+        MAMBAf8wQwYDVR0RBDwwOoY4cGVybWd1YXJkOi8vYWNtZS5jb20vZ2xvYmFsL2V1
+        LXdlc3QtMS9hcHBsaWNhdGlvbi9vcmRlcnMwBQYDK2VwA0EA5B/ed71ldjnpuivw
+        vycCxisTiMaI0MhViNzINM3L0AAfuPxVzFom2fLNaFlfDI7FfTd9rlOQF9ITc8eA
+        xquKCg==
+        -----END CERTIFICATE-----
+        """;
+
+    /// <summary>
     /// The Ed25519 vector key <paramref name="entry"/> as an attestation, its certificate issued by a test authority:
     /// the client refuses it as a usage error naming Ed25519, before any proof is signed.
     /// </summary>
@@ -350,21 +369,14 @@ public sealed class DpopVectorsTests
     {
         var jwk = entry["private_jwk"]!;
         Assert.Equal("Ed25519", Text(jwk["crv"]));
-        using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var ca = new CertificateRequest("CN=test attestation CA", caKey, HashAlgorithmName.SHA256)
-            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
-        // RFC 8410's SubjectPublicKeyInfo of an Ed25519 key: its algorithm, no parameters, then the 32-byte key.
-        var publicKey = PublicKey.CreateFromSubjectPublicKeyInfo(
-            Convert.FromHexString("302a300506032b6570032100").Concat(Bytes(jwk, "x")).ToArray(), out _);
-        var request = new CertificateRequest(new X500DistinguishedName("CN=orders"), publicKey, HashAlgorithmName.SHA256);
-        var names = new SubjectAlternativeNameBuilder();
-        names.AddUri(new Uri("permguard://acme.com/global/eu-west-1/application/orders"));
-        request.CertificateExtensions.Add(names.Build());
-        using var certificate = request.Create(ca.SubjectName, X509SignatureGenerator.CreateForECDsa(caKey),
-            DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1), RandomNumberGenerator.GetBytes(8));
+        // The vector key's certificate, self-signed by that key and naming the same URI SAN, made with OpenSSL: .NET
+        // cannot encode an Ed25519 public key on Windows, whose algorithm takes no parameters (RFC 8410), so the
+        // certificate is written here rather than built by CertificateRequest. It is the vector's key, checked below.
+        using var certificate = X509Certificate2.CreateFromPem(Ed25519VectorCertificate);
+        Assert.Equal(Bytes(jwk, "x"), certificate.PublicKey.EncodedKeyValue.RawData);
         // RFC 8410's PKCS#8 of an Ed25519 key: its algorithm, then the 32-byte seed.
         var pkcs8 = Convert.FromHexString("302e020100300506032b657004220420").Concat(Bytes(jwk, "d")).ToArray();
-        var refusal = Assert.Throws<Refusal>(() => Attested.FromPem(certificate.ExportCertificatePem(),
+        var refusal = Assert.Throws<Refusal>(() => Attested.FromPem(Ed25519VectorCertificate,
             PemEncoding.WriteString("PRIVATE KEY", pkcs8), "the eddsa vector"));
         Assert.Equal(("validation", Codes.Usage), (refusal.ErrorClass, refusal.Code));
         Assert.Contains("Ed25519, which .NET does not sign with", refusal.Message);
