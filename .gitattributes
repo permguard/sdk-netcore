@@ -1,0 +1,8 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+
+# Every text file is LF on every checkout. The contract's copies, `pdp.proto` and contracts/, are
+# Permguard's files byte for byte, and scripts/check-contract.sh compares them so; git on Windows,
+# where the NuGet release runs, checks text out with CRLF by default: without this line that
+# checkout hands the check other bytes than were committed.
+* text=auto eol=lf
