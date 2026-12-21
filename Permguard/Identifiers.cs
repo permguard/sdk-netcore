@@ -47,6 +47,8 @@ public sealed class Identifier : IEquatable<Identifier>
         new("host", KindNaming.Always, null),
         new("application", KindNaming.Always, null),
         new("tenant-plane", KindNaming.Never, null),
+        // An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
+        new("infrastructure-host", KindNaming.Always, null),
     ];
 
     private Identifier(string org, string partition, string region, string kind, string? tenant, string? principal,
@@ -299,7 +301,7 @@ internal static class Grammar
         }
         if (tail.Length == 0) return naming != KindNaming.Always ? (null, null, null) : null;
         if (tail.Length != 1 || naming == KindNaming.Never || !IsName(tail[0])) return null;
-        if (kind == "host" && !IsUuid(tail[0])) return null;
+        if ((kind is "host" or "infrastructure-host") && !IsUuid(tail[0])) return null;
         return (null, null, tail[0]);
     }
 
