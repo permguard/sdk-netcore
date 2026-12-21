@@ -144,64 +144,49 @@ internal sealed class TlsTrust
     }
 
     /// <summary>
-    /// The profile of the listener at <paramref name="host"/>:<paramref name="port"/>, from a handshake of its own
-    /// that shows <paramref name="attested"/>: a listener that asks for a client certificate runs mTLS
-    /// (<c>req1-iam-community.md</c> SDKs, D-227). A handshake that fails is the Data Plane not reached.
+    /// The profile of the listener at <paramref name="host"/>:<paramref name="port"/>, from a handshake of its own: a
+    /// listener that asks for a client certificate runs mTLS (<c>req1-iam-community.md</c> SDKs, D-227). The handshake
+    /// shows no certificate, and tells the asking by the certificate selection the server's request calls for: a
+    /// selection made once the server has shown its own certificate. .NET's <see cref="SslStream.IsMutuallyAuthenticated"/>
+    /// says only whether a certificate was offered, and on Windows not even that: it is not read. A handshake that
+    /// fails after the listener asked is a listener that requires one; one that fails before, or on a server this
+    /// trust does not accept, is the Data Plane not reached.
     /// </summary>
-    internal async Task<Listener> ProbeAsync(string host, int port, Attested attested, CancellationToken cancellationToken)
-    {
-        using var tcp = new TcpClient();
-        await tcp.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
-        await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
-        var options = Options(host, attested, null);
-        return await HandshakeAsync(ssl, options, host, port, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// The profile of the listener at <paramref name="host"/>:<paramref name="port"/> for a credential that has no
-    /// certificate, an access key or a given token: .NET tells whether a server asked for a client certificate only
-    /// by whether one was sent (<see cref="SslStream.IsMutuallyAuthenticated"/>), so this handshake offers a
-    /// certificate of its own, made for it and thrown away, which names nobody and is never used for anything else.
-    /// A listener that asks for one runs mTLS, which such a credential cannot reach (D-WP27-1).
-    /// </summary>
-    internal async Task<Listener> ProbeWithoutCertificateAsync(string host, int port, CancellationToken cancellationToken)
+    internal async Task<Listener> ProbeAsync(string host, int port, CancellationToken cancellationToken)
     {
         using var tcp = new TcpClient();
         await tcp.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
         await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
         var options = Options(host, null, null);
-        options.ClientCertificateContext = ProbeCertificate.Value;
-        return await HandshakeAsync(ssl, options, host, port, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// The certificate a probe without a credential's certificate offers: made once per process, since a platform's
-    /// TLS may take a moment to load a key made in memory, and never used for anything else.
-    /// </summary>
-    private static readonly Lazy<SslStreamCertificateContext> ProbeCertificate = new(() =>
-    {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=permguard-sdk-probe", key, HashAlgorithmName.SHA256);
-        var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddYears(10));
-#pragma warning disable SYSLIB0057 // The loader of .NET 9 is not in .NET 8.
-        var offered = OperatingSystem.IsWindows() ? new X509Certificate2(made.Export(X509ContentType.Pkcs12)) : made;
-#pragma warning restore SYSLIB0057
-        return SslStreamCertificateContext.Create(offered, null, offline: true);
-    });
-
-    private static async Task<Listener> HandshakeAsync(SslStream ssl, SslClientAuthenticationOptions options, string host,
-        int port, CancellationToken cancellationToken)
-    {
+        var asked = false;
+        var refused = false;
+        var trusted = options.RemoteCertificateValidationCallback!;
+        options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+        {
+            var accepted = trusted(sender, certificate, chain, errors);
+            refused |= !accepted;
+            return accepted;
+        };
+        // Called before the handshake with no server certificate, and again when the server asks for one.
+        options.LocalCertificateSelectionCallback = (_, _, _, remote, _) =>
+        {
+            asked |= remote is not null;
+            return null!;
+        };
         options.ApplicationProtocols = [SslApplicationProtocol.Http2, SslApplicationProtocol.Http11];
+        // A full handshake, never a resumed one: a resumed session carries no request for a certificate. Windows keeps
+        // sessions by target name, not by port, so a probe would otherwise resume a session of another listener.
+        options.AllowTlsResume = false;
         try
         {
             await ssl.AuthenticateAsClientAsync(options, cancellationToken).ConfigureAwait(false);
         }
-        catch (AuthenticationException error)
+        catch (Exception error) when (error is AuthenticationException or IOException)
         {
+            if (asked && !refused) return Listener.Mtls;
             throw new IOException($"the TLS handshake with {host}:{port} failed: {error.Message}", error);
         }
-        return ssl.IsMutuallyAuthenticated ? Listener.Mtls : Listener.Tls;
+        return asked ? Listener.Mtls : Listener.Tls;
     }
 
     /// <summary>

@@ -233,7 +233,7 @@ await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", 
 | Token obtained elsewhere | sent as `Bearer`, never renewed                              | refused, `tls_client_certificate_required`               |
 
 A certificate or an SVID is always offered on the wire, and the client learns the listener's profile from a handshake of its own: a listener that asks for a client certificate runs mTLS.
-.NET tells whether a server asked for a certificate only by whether one was sent, so with an access key or a given token that handshake offers a certificate made for it and thrown away, which names nobody.
+That handshake shows no certificate and resumes no session, and reads the server's request for one from the certificate selection the request calls for: an access key or a given token learns the profile as a certificate does, and is refused before anything is sent.
 A token is renewed when a third of its lifetime is left, never past the certificate's end; while the Authority Plane cannot give another, the one held serves until it expires.
 A token is held only when it is the one asked: of the profile asked, bound to the key or certificate asked, for `Resource`, from the issuer the Platform Plane publishes.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.

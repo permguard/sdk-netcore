@@ -52,7 +52,7 @@ internal sealed class Caller
         {
             if (probed is not { } known || known.Digest != attested.Digest)
             {
-                var listener = await Trust.ProbeAsync(Host, Port, attested, cancellationToken).ConfigureAwait(false);
+                var listener = await Trust.ProbeAsync(Host, Port, cancellationToken).ConfigureAwait(false);
                 probed = (attested.Digest, listener);
             }
             return new Showing(attested, probed.Value.Listener);
@@ -73,7 +73,7 @@ internal sealed class Caller
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            reached ??= await Trust.ProbeWithoutCertificateAsync(Host, Port, cancellationToken).ConfigureAwait(false);
+            reached ??= await Trust.ProbeAsync(Host, Port, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
