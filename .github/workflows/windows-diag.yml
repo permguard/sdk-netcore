@@ -1,0 +1,18 @@
+# Copyright (c) 2022 Nitro Agility S.r.l.
+# SPDX-License-Identifier: Apache-2.0
+# Temporary: what SChannel negotiates toward the test fakes, on a Windows runner. Never merged.
+name: windows-diag
+on:
+  push:
+    branches: [diag/windows-tls]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test SamplePermguard.sln --configuration Release --filter "FullyQualifiedName~WindowsTlsDiag" --logger "console;verbosity=detailed"
