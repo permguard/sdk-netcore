@@ -16,7 +16,7 @@ namespace Permguard;
 /// | Certificate                    | <see cref="FromFiles"/>                                   | <c>PERMGUARD_CREDENTIAL_CERT</c>, <c>_KEY</c>, <c>_CHAIN</c> |
 /// | SPIFFE                         | <see cref="FromSpiffe"/>                                  | <c>PERMGUARD_CREDENTIAL_SPIFFE_SOCKET</c>, <c>_SPIFFE_ID</c> |
 /// | JWT of an <c>oidc</c> source   | <see cref="FromJwtFile"/>, <see cref="FromJwtProvider"/>  | <c>PERMGUARD_CREDENTIAL_JWT_FILE</c>                     |
-/// | Token given, never renewed     | <see cref="FromToken(string, AsymmetricAlgorithm)"/>, <see cref="FromToken(string, CredentialCertificate)"/> | none: given by the caller |
+/// | Token given, never renewed     | <see cref="FromToken(string, ProofKey)"/>, <see cref="FromToken(string, CredentialCertificate)"/> | none: given by the caller |
 /// </remarks>
 public static class Credential
 {
@@ -131,16 +131,16 @@ public static class Credential
     }
 
     /// <summary>
-    /// A <c>DPoP</c> token obtained elsewhere, with the private key, EC or RSA, its <c>cnf.jkt</c> names: sent with a
-    /// proof of that key, toward TLS listeners, until it expires, never renewed.
+    /// A <c>DPoP</c> token obtained elsewhere, with the <see cref="ProofKey"/> its <c>cnf.jkt</c> names: sent with a
+    /// proof of that key, toward TLS listeners, until it expires, never renewed. Where the key comes from, a file, a
+    /// vault or a hardware module, is the caller's: <see cref="ProofKey.FromPem"/> reads a PEM, and
+    /// <see cref="ProofKey.Of(ECDsa)"/> and <see cref="ProofKey.Of(RSA)"/> take a key in memory.
     /// </summary>
-    public static ICredential FromToken(string token, AsymmetricAlgorithm key) => key switch
+    public static ICredential FromToken(string token, ProofKey key)
     {
-        ECDsa ec => new GivenToken(token, TokenType.DPoP, ProofKey.Of(ec), null),
-        RSA rsa => new GivenToken(token, TokenType.DPoP, ProofKey.Of(rsa), null),
-        null => throw new ArgumentNullException(nameof(key)),
-        _ => throw Refusal.Usage("a token given comes with the EC or RSA key its cnf.jkt names"),
-    };
+        ArgumentNullException.ThrowIfNull(key);
+        return new GivenToken(token, TokenType.DPoP, key, null);
+    }
 
     /// <summary>
     /// A token obtained elsewhere bound to <paramref name="certificate"/> by <c>cnf.x5t#S256</c>: sent beside the

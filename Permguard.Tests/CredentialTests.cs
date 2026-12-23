@@ -354,7 +354,7 @@ public sealed class CredentialTests : IDisposable
             Interlocked.Increment(ref read);
             return Task.FromResult(IssuerJwt("never"));
         });
-        foreach (var credential in new[] { jwt, Credential.FromToken(given, key) })
+        foreach (var credential in new[] { jwt, Credential.FromToken(given, ProofKey.Of(key)) })
         {
             foreach (var scheme in new[] { "https", "grpcs" })
             {
@@ -383,15 +383,15 @@ public sealed class CredentialTests : IDisposable
         var given = AccessToken($$"""{"jkt":"{{jkt}}"}""", 600);
         foreach (var scheme in new[] { "https", "grpcs" })
         {
-            await using var client = ClientOf(fake, scheme, Credential.FromToken(given, key));
+            await using var client = ClientOf(fake, scheme, Credential.FromToken(given, ProofKey.Of(key)));
             Assert.True((await client.EvaluateAsync(Ask())).Decision);
         }
         Assert.Empty(fake.Asks);
         Assert.All(fake.Calls, call => Assert.Equal(("DPoP", jkt, "given"),
             (call.Scheme, call.ProofJkt, call.Claims!["jti"]!.GetValue<string>())));
         var elsewhere = Credential.FromToken(
-            AccessToken($$"""{"jkt":"{{jkt}}"}""", 600, "permguard://localhost/global/local/data-plane/dp-02"), key);
-        var expired = Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), key);
+            AccessToken($$"""{"jkt":"{{jkt}}"}""", 600, "permguard://localhost/global/local/data-plane/dp-02"), ProofKey.Of(key));
+        var expired = Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), ProofKey.Of(key));
         foreach (var (credential, code) in new[] { (elsewhere, Codes.Usage), (expired, Codes.Unauthenticated) })
         {
             await using var client = ClientOf(fake, "https", credential);
@@ -408,9 +408,9 @@ public sealed class CredentialTests : IDisposable
                      untyped, noExp, "opaque-token", "two words",
                  })
         {
-            Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromToken(refused, key)).Code);
+            Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromToken(refused, ProofKey.Of(key))).Code);
         }
-        Assert.DoesNotContain("given", Credential.FromToken(given, key).ToString()!.Replace("a token given", ""));
+        Assert.DoesNotContain("given", Credential.FromToken(given, ProofKey.Of(key)).ToString()!.Replace("a token given", ""));
     }
 
     /// <summary>
@@ -459,23 +459,23 @@ public sealed class CredentialTests : IDisposable
         string Given(string aud) =>
             $"{Base64Url.Encode("""{"alg":"EdDSA","typ":"at+jwt"}"""u8)}.{Base64Url.Encode(Encoding.UTF8.GetBytes($$$"""{"exp":{{{exp}}}{{{aud}}},"cnf":{"jkt":"{{{jkt}}}"}}"""))}.c2ln";
         var listed = Given($$""","aud":["{{FakePermguard.Resource}}"]""");
-        await using (var client = ClientOf(fake, "https", Credential.FromToken(listed, key)))
+        await using (var client = ClientOf(fake, "https", Credential.FromToken(listed, ProofKey.Of(key))))
         {
             Assert.True((await client.EvaluateAsync(Ask())).Decision);
         }
         Assert.Equal(FakePermguard.Resource, Assert.Single(fake.Calls).Claims!["aud"]![0]!.GetValue<string>());
         foreach (var aud in new[] { "", ""","aud":[]""", $$""","aud":["{{FakePermguard.Resource}}","other"]""", ""","aud":7""" })
         {
-            var refusal = Assert.Throws<Refusal>(() => Credential.FromToken(Given(aud), key));
+            var refusal = Assert.Throws<Refusal>(() => Credential.FromToken(Given(aud), ProofKey.Of(key)));
             Assert.Equal((Codes.Usage, "the token given names no `aud`, the one Plane it is for: a string, or an array of one"),
                 (refusal.Code, refusal.Detail));
         }
         var other = "permguard://localhost/global/local/data-plane/dp-02";
-        var elsewhere = Assert.Throws<Refusal>(() => Credential.FromToken(listed, key)
+        var elsewhere = Assert.Throws<Refusal>(() => Credential.FromToken(listed, ProofKey.Of(key))
             .TokenAsync(new TokenRequest(other, TokenBinding.Dpop, null!), CancellationToken.None).AsTask().GetAwaiter().GetResult());
         Assert.Equal((Codes.Usage, $"the token given is not for {other}: its `aud` names another destination"),
             (elsewhere.Code, elsewhere.Detail));
-        var expired = Assert.Throws<Refusal>(() => Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), key)
+        var expired = Assert.Throws<Refusal>(() => Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), ProofKey.Of(key))
             .TokenAsync(new TokenRequest(FakePermguard.Resource, TokenBinding.Dpop, null!), CancellationToken.None).AsTask()
             .GetAwaiter().GetResult());
         Assert.Equal((Codes.Unauthenticated, "authorization"), (expired.Code, expired.ErrorClass));
@@ -602,7 +602,7 @@ public sealed class CredentialTests : IDisposable
         await using var client = new PdpClient($"https://localhost:{fake.Data}", new ClientOptions
         {
             Resource = FakePermguard.Resource,
-            Credential = Credential.FromToken(given, key),
+            Credential = Credential.FromToken(given, ProofKey.Of(key)),
             CaFile = dns.CaFile,
             ExpectIdentifier = true,
             Timeout = TimeSpan.FromSeconds(20),
@@ -795,17 +795,46 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// The Platform Plane's document carries `infrastructure.sources`, required at a861fe000, and may carry members this
-    /// SDK does not know: both are read past, never refused.
+    /// D-G6-5 (SDKs, Platform Plane, Version): a client checks of the Platform Plane's document what the specification
+    /// asks a client, the same in every SDK: its <c>version</c>, 1, and the Authority Plane's <c>url</c>, an
+    /// <c>https://</c> address, and <c>issuer</c>. Every other member is a Host's, or unknown, and is ignored: the
+    /// Platform Plane's identifier, the org and partition, the Authority Plane's identifier, the Audit and Inventory
+    /// Planes, the infrastructure's sources and the digest.
     /// </summary>
     [Fact]
-    public void APlatformDocumentWithItsInfrastructureIsRead()
+    public void ThePlatformDocumentIsCheckedAsTheSpecificationAsksAClient()
     {
-        var record = PlatformPlane.Parse(Encoding.UTF8.GetBytes(
-            """{"version":1,"platform":"permguard://acme.com/global/eu-west-1/platform-plane","org":"acme.com","partition":"global","infrastructure":{"sources":[{"name":"acme-ca","kind":"x509"},{"name":"mesh","kind":"spiffe"}]},"authority":{"identifier":"permguard://acme.com/global/eu-west-1/authority-plane","url":"https://ap.acme.com:8443","issuer":"https://ap.acme.com:8443"},"audit":{},"inventory":{},"digest":"sha256:00","a-later-member":{"any":[1]}}"""));
-        Assert.NotNull(record);
-        Assert.Equal(("permguard://acme.com/global/eu-west-1/authority-plane", "https://ap.acme.com:8443"),
-            (record.Authority.ToString(), record.Issuer));
+        const string authority = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        foreach (var read in new[]
+                 {
+                     "{\"version\":1,\"authority\":{" + authority + "}}",
+                     "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/audit-plane\",\"org\":\"acme.org\"," +
+                     "\"partition\":\"not-a-partition\",\"infrastructure\":{\"sources\":[]}," +
+                     "\"authority\":{\"identifier\":\"not an identifier\"," + authority + "}," +
+                     "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"}," +
+                     "\"digest\":\"sha256:not-the-digest\",\"a-later-member\":{\"any\":[1]}}",
+                 })
+        {
+            var record = PlatformPlane.Parse(Encoding.UTF8.GetBytes(read));
+            Assert.NotNull(record);
+            Assert.Equal(("https://ap.acme.com:8443/", "https://ap.acme.com:8443"),
+                (record.AuthorityUrl.ToString(), record.Issuer));
+        }
+        foreach (var refused in new[]
+                 {
+                     "{\"authority\":{" + authority + "}}",
+                     "{\"version\":2,\"authority\":{" + authority + "}}",
+                     "{\"version\":\"1\",\"authority\":{" + authority + "}}",
+                     "not json", "[]",
+                     "{\"version\":1}",
+                     "{\"version\":1,\"authority\":{\"url\":\"http://ap\",\"issuer\":\"i\"}}",
+                     "{\"version\":1,\"authority\":{\"url\":\"not a url\",\"issuer\":\"i\"}}",
+                     "{\"version\":1,\"authority\":{\"url\":\"https://ap\"}}",
+                     "{\"version\":1,\"authority\":{\"url\":\"https://ap\",\"issuer\":\"\"}}",
+                 })
+        {
+            Assert.Null(PlatformPlane.Parse(Encoding.UTF8.GetBytes(refused)));
+        }
     }
 
     /// <summary>A certificate with its chain in a file of its own: the intermediates follow the certificate on the wire.</summary>
@@ -918,26 +947,46 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// Platform Plane: its document names the Authority Plane and its issuer; a document of another version, or
-    /// naming an Authority Plane of another org or partition, is refused; another Authority Plane on a refresh is
-    /// another installation and is never followed.
+    /// SDKs: the Platform Plane's document is read again every <c>platform.refresh</c>, and a document read applies at
+    /// once, whatever Authority Plane it names; one refused leaves the record held in force.
     /// </summary>
     [Fact]
-    public async Task ThePlatformPlaneOfAnotherInstallationIsNeverFollowed()
+    public async Task ThePlatformDocumentReadIsFollowed()
     {
-        static byte[] Document(int version, string authority, string url) => Encoding.UTF8.GetBytes(
-            $$$"""{"version":{{{version}}},"platform":"permguard://acme.com/global/eu-west-1/platform-plane","org":"acme.com","partition":"global","authority":{"identifier":"{{{authority}}}","url":"{{{url}}}","issuer":"{{{url}}}"}}""");
-        Assert.NotNull(PlatformPlane.Parse(Document(1, "permguard://acme.com/global/eu-west-1/authority-plane", "https://ap.acme.com:8443")));
-        Assert.Null(PlatformPlane.Parse(Document(2, "permguard://acme.com/global/eu-west-1/authority-plane", "https://ap.acme.com:8443")));
-        Assert.Null(PlatformPlane.Parse(Document(1, "permguard://pluto.com/global/eu-west-1/authority-plane", "https://ap.acme.com:8443")));
-        Assert.Null(PlatformPlane.Parse(Document(1, "permguard://acme.com/global/eu-west-1/control-plane/billing", "https://ap.acme.com:8443")));
-        Assert.Null(PlatformPlane.Parse(Document(1, "permguard://acme.com/global/eu-west-1/authority-plane", "http://ap.acme.com:8443")));
-
         await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
         var platform = new PlatformPlane(fake.Platform, new TlsTrust(pki.CaFile), TimeSpan.Zero);
         var first = await platform.RecordAsync(CancellationToken.None);
-        Assert.Equal((FakePermguard.AuthorityIdentifier, fake.Issuer), (first.Authority.ToString(), first.Issuer));
+        Assert.Equal(fake.Issuer, first.Issuer);
         fake.DocumentAuthority = "permguard://localhost/global/other/authority-plane";
-        Assert.Same(first, await platform.RecordAsync(CancellationToken.None));
+        var second = await platform.RecordAsync(CancellationToken.None);
+        Assert.NotSame(first, second);
+        Assert.Equal((first.AuthorityUrl, first.Issuer), (second.AuthorityUrl, second.Issuer));
+    }
+
+    /// <summary>
+    /// D-G6-4: a token given comes with the SDK's in-memory <see cref="ProofKey"/> or
+    /// <see cref="CredentialCertificate"/>; reading a PEM is the caller's, through <see cref="ProofKey.FromPem"/> and
+    /// <see cref="CredentialCertificate.FromPem(string, string)"/>, which refuse what is no key.
+    /// </summary>
+    [Fact]
+    public void ATokenGivenTakesItsProofKeyOrItsCertificateInMemory()
+    {
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var key = ProofKey.FromPem(ec.ExportPkcs8PrivateKeyPem());
+        Assert.Equal(ProofKey.Of(ec).Jkt, key.Jkt);
+        using var rsa = RSA.Create(2048);
+        Assert.Equal(ProofKey.Of(rsa).Jkt, ProofKey.FromPem(rsa.ExportRSAPrivateKeyPem()).Jkt);
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => ProofKey.FromPem("-----BEGIN PRIVATE KEY-----\nnone\n-----END PRIVATE KEY-----\n")).Code);
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => ProofKey.FromPem(ec.ExportSubjectPublicKeyInfoPem())).Code);
+        var given = AccessToken($$"""{"jkt":"{{key.Jkt}}"}""", 600);
+        Assert.NotNull(Credential.FromToken(given, key));
+        Assert.Throws<ArgumentNullException>(() => Credential.FromToken(given, (ProofKey)null!));
+        Assert.Throws<ArgumentNullException>(() => Credential.FromToken(given, (CredentialCertificate)null!));
+        var (certificate, privateKey) = pki.CertificateFor("given", [Developer]);
+        var read = CredentialCertificate.FromPem(File.ReadAllText(certificate), File.ReadAllText(privateKey));
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromToken(given, read)).Code);
+        var (_, otherKey) = pki.CertificateFor("other", [Developer]);
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() =>
+            CredentialCertificate.FromPem(File.ReadAllText(certificate), File.ReadAllText(otherKey))).Code);
     }
 }

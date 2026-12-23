@@ -130,6 +130,40 @@ public sealed class ProofKey
     /// <summary>A new EC P-256 key, kept in memory only: what a JWT's tokens are bound to.</summary>
     public static ProofKey Generate() => Of(ECDsa.Create(ECCurve.NamedCurves.nistP256));
 
+    /// <summary>
+    /// The proof key of <paramref name="pem"/>, an unencrypted PEM private key, EC P-256 or P-384 or RSA; anything
+    /// else is refused <c>usage</c>. Where the PEM comes from, a file, a vault or a hardware module's export, is the
+    /// caller's.
+    /// </summary>
+    public static ProofKey FromPem(string pem)
+    {
+        ArgumentNullException.ThrowIfNull(pem);
+        var ec = ECDsa.Create();
+        try
+        {
+            ec.ImportFromPem(pem);
+            ec.ExportParameters(true);
+            return Of(ec);
+        }
+        catch (Exception error) when (error is CryptographicException or ArgumentException)
+        {
+            ec.Dispose();
+        }
+        var rsa = RSA.Create();
+        try
+        {
+            rsa.ImportFromPem(pem);
+            rsa.ExportParameters(true);
+            return Of(rsa);
+        }
+        catch (Exception error) when (error is CryptographicException or ArgumentException)
+        {
+            rsa.Dispose();
+            throw Refusal.Usage(
+                $"the proof key: not an unencrypted PEM private key of EC P-256, P-384 or RSA: {error.Message}", error);
+        }
+    }
+
     /// <summary>A public JWK as a proof's header carries it: <c>kty</c> first, then its type's members in RFC 7518's order.</summary>
     private static string WrittenJwk(params (string Name, string Value)[] members)
     {

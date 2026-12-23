@@ -79,6 +79,18 @@ public sealed class CredentialCertificate
     }
 
     /// <summary>
+    /// The certificate of <paramref name="chainPem"/>, the certificate first and its intermediates after it, and
+    /// <paramref name="keyPem"/>, its unencrypted private key: exactly one URI SAN, a workload identifier, and its own
+    /// key; anything else is refused <c>usage</c>. Where the PEM comes from is the caller's.
+    /// </summary>
+    public static CredentialCertificate FromPem(string chainPem, string keyPem)
+    {
+        ArgumentNullException.ThrowIfNull(chainPem);
+        ArgumentNullException.ThrowIfNull(keyPem);
+        return FromPem(chainPem, keyPem, "the certificate");
+    }
+
+    /// <summary>
     /// The certificate of the PEM texts of a certificate, the chain after it, and its key (PKCS#8, SEC1 or PKCS#1):
     /// its one URI SAN an identifier in canonical form, the key the certificate's.
     /// </summary>

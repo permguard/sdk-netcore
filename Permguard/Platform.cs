@@ -5,15 +5,18 @@ using System.Text.Json;
 
 namespace Permguard;
 
-/// <summary>What the client takes from the Platform Plane's document: the Authority Plane, its address and its issuer.</summary>
-internal sealed record PlatformRecord(Identifier Platform, Identifier Authority, Uri AuthorityUrl, string Issuer);
+/// <summary>What the client takes from the Platform Plane's document: the Authority Plane's address and its issuer.</summary>
+internal sealed record PlatformRecord(Uri AuthorityUrl, string Issuer);
 
 /// <summary>
 /// The Platform Plane, where every client starts (<c>req1-iam-community.md</c> SDKs, Platform Plane): its document,
 /// <c>GET /.well-known/permguard-platform</c>, names the partition's Authority Plane, where tokens are asked, and the
-/// issuer they carry. It is read at the first token and again every <c>platform.refresh</c>, five minutes; a new
-/// address or issuer of the same Authority Plane applies at once, another Authority Plane is another installation and
-/// is never followed. While the Platform Plane cannot be read, the document held serves.
+/// issuer they carry. It is read at the first token and again every <c>platform.refresh</c>, five minutes, and a
+/// document read applies at once. The client checks of it what the specification asks a client, the same in every
+/// Permguard SDK: its <c>version</c>, 1, and the Authority Plane's <c>url</c>, an <c>https://</c> address, and
+/// <c>issuer</c>; every other member, the Platform Plane's identifier, the org and partition, the Audit and Inventory
+/// Planes, the infrastructure's sources and the digest, is a Host's and is ignored. While the Platform Plane cannot
+/// be read, or answers a document refused, the document held serves.
 /// </summary>
 internal sealed class PlatformPlane
 {
@@ -63,9 +66,7 @@ internal sealed class PlatformPlane
                 readAt = DateTimeOffset.UtcNow;
                 return held;
             }
-            // Another Authority Plane, or another Platform Plane, is another installation: never followed.
-            if (held is null || (read.Platform.Equals(held.Platform) && read.Authority.Equals(held.Authority)))
-                held = read;
+            held = read;
             readAt = DateTimeOffset.UtcNow;
             return held;
         }
@@ -99,14 +100,13 @@ internal sealed class PlatformPlane
         }
         var body = await Bounded.ReadAsync(response, MaximumBytes, cancellationToken).ConfigureAwait(false);
         return Parse(body) ?? throw new Refusal(Refusal.Unavailable, Codes.MalformedResponse,
-            $"{this} answered a document that is not version 1 of the Platform Plane's, or names an Authority Plane " +
-            "of another org or partition");
+            $"{this} answered a document that is not version 1 of the Platform Plane's, or names no Authority Plane " +
+            "reached over https:// with its issuer");
     }
 
     /// <summary>
-    /// The record of a document: its version 1; the Platform Plane's identifier, of its kind, and the org and partition
-    /// it gives; the Authority Plane's identifier, of its kind, without a name, of that org and partition; an https
-    /// address; an issuer.
+    /// The record of a document, checked as a client checks it: its version 1; the Authority Plane's <c>url</c>, an
+    /// <c>https://</c> address; its <c>issuer</c>. Every other member is ignored.
     /// </summary>
     internal static PlatformRecord? Parse(byte[] body)
     {
@@ -114,25 +114,19 @@ internal sealed class PlatformPlane
         {
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
-            if (!root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
-                version.GetInt32() != 1)
-                return null;
-            var authority = root.GetProperty("authority");
-            if (!Identifier.TryParse(root.GetProperty("platform").GetString(), out var platform) ||
-                platform.Kind != "platform-plane" ||
-                root.GetProperty("org").GetString() != platform.Org ||
-                root.GetProperty("partition").GetString() != platform.Partition ||
-                !Identifier.TryParse(authority.GetProperty("identifier").GetString(), out var plane) ||
-                plane.Kind != "authority-plane" || plane.Name is not null || plane.Org != platform.Org ||
-                plane.Partition != platform.Partition ||
-                !Uri.TryCreate(authority.GetProperty("url").GetString(), UriKind.Absolute, out var url) ||
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                !version.TryGetInt64(out var number) || number != 1 ||
+                !root.TryGetProperty("authority", out var authority) || authority.ValueKind != JsonValueKind.Object ||
+                !authority.TryGetProperty("url", out var address) || address.ValueKind != JsonValueKind.String ||
+                !Uri.TryCreate(address.GetString(), UriKind.Absolute, out var url) ||
                 url.Scheme != Uri.UriSchemeHttps || url.Host.Length == 0 ||
-                authority.GetProperty("issuer").GetString() is not { Length: > 0 } issuer)
+                !authority.TryGetProperty("issuer", out var named) || named.ValueKind != JsonValueKind.String ||
+                named.GetString() is not { Length: > 0 } issuer)
                 return null;
-            return new PlatformRecord(platform, plane, url, issuer);
+            return new PlatformRecord(url, issuer);
         }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
-                                          or FormatException)
+        catch (JsonException)
         {
             return null;
         }

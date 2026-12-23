@@ -200,13 +200,14 @@ Every call also takes a `CancellationToken`.
 
 The client reads its credential, gets its token itself and renews it before it expires.
 A built-in credential asks the token for the one Data Plane the caller names, `Resource`, at the Authority Plane the Platform Plane names, read at `PlatformEndpoint` once and again every five minutes, and kept while the Platform Plane cannot be reached.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
 
 | Credential                 | Environment                                                                               | In code                                                                        |
 | -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.FromFiles(cert, key, chain)`                                       |
 | SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.FromSpiffe()`, `Credential.FromSpiffe(socket, spiffeId)`           |
 | JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.FromJwtFile(path)`, `Credential.FromJwtProvider(provider)`         |
-| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.FromToken(token, key)`, `Credential.FromToken(token, certificate)` |
+| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.FromToken(token, proofKey)`, `FromToken(token, certificate)`       |
 
 `Credential.FromEnv()` takes the one credential the environment names, and refuses none, or more than one, with `usage`, naming the variables.
 These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
@@ -216,7 +217,15 @@ Neither is refused `usage`, naming both.
 A certificate, its key and its chain are read when the credential is made, so a missing or unreadable file is refused `usage` then, and again when any changes; while what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
 A JWT file holds one JWT of an `oidc` Identity Source, read when the credential is made, so a missing file or one that holds no JWT is refused then, and again for each token, as its issuer's agent keeps it fresh; a provider is a function of the application, `Func<CancellationToken, Task<string>>`, asked for each token.
 The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
-A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the `ECDsa` or `RSA` key of its `cnf.jkt`, or a certificate-bound one with the `CredentialCertificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the `ProofKey` of its `cnf.jkt`, or a certificate-bound one with the `CredentialCertificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+Both are objects in memory, never a file's path: where the key comes from, a file, a vault or a hardware module, is yours; `ProofKey.FromPem(pem)` and `CredentialCertificate.FromPem(chainPem, keyPem)` read a PEM you hold, and `ProofKey.Of(ecdsa)` or `ProofKey.Of(rsa)` takes a key in memory:
+
+```csharp
+var byKey = Credential.FromToken(token, ProofKey.FromPem(File.ReadAllText("given.key")));
+var byCertificate = Credential.FromToken(token,
+    CredentialCertificate.FromPem(File.ReadAllText("orders.pem"), File.ReadAllText("orders.key")));
+```
+
 Before anything is sent it is refused `usage` when its `aud` is not `Resource`, `usage` when it is certificate-bound and the listener runs TLS, and `unauthenticated` once it has expired.
 A private key or a JWT file is read only as the Permguard CLI reads its credential's files: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.

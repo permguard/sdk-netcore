@@ -107,13 +107,6 @@ public sealed class TokenEndpoint
                 $"read: ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
         }
         var record = await platform.RecordAsync(cancellationToken).ConfigureAwait(false);
-        var destination = Identifier.Parse(resource);
-        if (destination.Org != record.Platform.Org || destination.Partition != record.Platform.Partition)
-        {
-            // Planes work together only inside one partition: no token is asked toward another.
-            throw Refusal.Usage(
-                $"{resource} is not of the org and partition of {record.Platform}: its Authority Plane gives it no token");
-        }
         var url = TokenUrl(record.AuthorityUrl);
         var proofKey = binding == TokenBinding.Dpop
             ? await credential.ProofKeyAsync(cancellationToken).ConfigureAwait(false)
