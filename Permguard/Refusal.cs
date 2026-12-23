@@ -48,6 +48,10 @@ public sealed class Refusal : Exception
     internal static Refusal Usage(string message, Exception? cause = null) =>
         new("validation", Codes.Usage, message, innerException: cause);
 
+    /// <summary>A time as a refusal names it, in every Permguard SDK: RFC 3339 in UTC, to the second.</summary>
+    internal static string Utc(DateTimeOffset time) =>
+        time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>A text that is not in the canonical form of what it names.</summary>
     internal static Refusal Malformed(string code, string message) => new("validation", code, message);
 

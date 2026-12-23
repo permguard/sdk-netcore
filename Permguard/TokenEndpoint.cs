@@ -82,7 +82,7 @@ public sealed class TokenEndpoint
             throw new Refusal("validation", Codes.TlsClientCertificateRequired,
                 "a JWT's token is bound with DPoP and reaches TLS listeners only: this listener asks for a certificate");
         }
-        if (jwt is null || jwt.Split('.').Length != 3 || jwt.Any(c => c <= 0x20 || c >= 0x7f))
+        if (!Jwt.Compact(jwt))
             throw Refusal.Usage("the JWT is not a compact JWS, three base64url parts");
         var form = new List<KeyValuePair<string, string>>
         {
@@ -103,7 +103,8 @@ public sealed class TokenEndpoint
         if (platform is null)
         {
             throw Refusal.Usage(
-                $"a token is asked at the Authority Plane the Platform Plane names: set ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
+                "a credential that exchanges at the token endpoint needs the Platform Plane, where the Authority Plane is " +
+                $"read: ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
         }
         var record = await platform.RecordAsync(cancellationToken).ConfigureAwait(false);
         var destination = Identifier.Parse(resource);

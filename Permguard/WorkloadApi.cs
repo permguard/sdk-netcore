@@ -148,6 +148,19 @@ internal sealed class WorkloadApi : ICredential
         return certificates;
     }
 
+    /// <summary>
+    /// The Workload API's socket: <paramref name="given"/>, else <c>SPIFFE_ENDPOINT_SOCKET</c> as
+    /// <paramref name="variable"/> reads it; refused <c>usage</c> when neither names one.
+    /// </summary>
+    internal static string Socket(string? given, Func<string, string?> variable)
+    {
+        var socket = string.IsNullOrWhiteSpace(given) ? variable(Credential.SpiffeEndpointSocketVariable) : given;
+        return string.IsNullOrWhiteSpace(socket)
+            ? throw Refusal.Usage(
+                $"an SVID is read from the Workload API: its socket, or {Credential.SpiffeEndpointSocketVariable}")
+            : socket;
+    }
+
     /// <summary>A Workload API address: <c>unix://</c> and an absolute path, or <c>tcp://</c> and an IP address with its port.</summary>
     internal static void CheckSocket(string socket)
     {

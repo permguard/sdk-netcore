@@ -36,7 +36,7 @@ internal sealed class PlatformPlane
             uri.UserInfo.Length != 0)
         {
             throw Refusal.Usage(
-                $"the Platform Plane's endpoint '{Grammar.Shown(endpoint)}' is not an https:// address without a path, query or fragment");
+                $"the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: not \"{Grammar.Shown(endpoint)}\"");
         }
         this.endpoint = uri;
         this.trust = trust;

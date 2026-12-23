@@ -204,16 +204,20 @@ A built-in credential asks the token for the one Data Plane the caller names, `R
 | Credential                 | Environment                                                                               | In code                                                                        |
 | -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.FromFiles(cert, key, chain)`                                       |
-| SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.FromSpiffe(socket, spiffeId)`                                      |
+| SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.FromSpiffe()`, `Credential.FromSpiffe(socket, spiffeId)`           |
 | JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.FromJwtFile(path)`, `Credential.FromJwtProvider(provider)`         |
 | Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.FromToken(token, key)`, `Credential.FromToken(token, certificate)` |
 
 `Credential.FromEnv()` takes the one credential the environment names, and refuses none, or more than one, with `usage`, naming the variables.
 These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
 `PERMGUARD_CREDENTIAL_CHAIN` names the intermediates when the certificate chains to its Identity Source's CA through some, and `PERMGUARD_CREDENTIAL_SPIFFE_ID` the SVID to take when the Workload API gives more than one.
-A JWT file holds one JWT of an `oidc` Identity Source, read again for each token, as its issuer's agent keeps it fresh; a provider is a function of the application, `Func<CancellationToken, Task<string>>`, asked for each token.
+`Credential.FromSpiffe()`, or a null socket, reads the Workload API's address from `SPIFFE_ENDPOINT_SOCKET`, as every SPIFFE library does: the code chose SPIFFE, the variable only says where it is.
+Neither is refused `usage`, naming both.
+A certificate, its key and its chain are read when the credential is made, so a missing or unreadable file is refused `usage` then, and again when any changes; while what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
+A JWT file holds one JWT of an `oidc` Identity Source, read when the credential is made, so a missing file or one that holds no JWT is refused then, and again for each token, as its issuer's agent keeps it fresh; a provider is a function of the application, `Func<CancellationToken, Task<string>>`, asked for each token.
 The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
-A given token is an access token (`typ` `at+jwt`) with an `exp`: a `DPoP` one with the `ECDsa` or `RSA` key of its `cnf.jkt`, or a certificate-bound one with the `CredentialCertificate` of its `cnf.x5t#S256`; it must be for `Resource`, and it is refused before anything is sent when it is not, or once it has expired.
+A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the `ECDsa` or `RSA` key of its `cnf.jkt`, or a certificate-bound one with the `CredentialCertificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+Before anything is sent it is refused `usage` when its `aud` is not `Resource`, `usage` when it is certificate-bound and the listener runs TLS, and `unauthenticated` once it has expired.
 A private key or a JWT file is read only as the Permguard CLI reads its credential's files: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
 
@@ -236,7 +240,9 @@ await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", 
 
 A certificate or an SVID is always offered on the wire, and the client learns the listener's profile from a handshake of its own: a listener that asks for a client certificate runs mTLS.
 That handshake shows no certificate and resumes no session, and reads the server's request for one from the certificate selection the request calls for: a credential without a certificate learns the profile as a certificate does, and is refused toward an mTLS listener before anything is sent.
-A token is renewed when a third of its lifetime is left, never past the certificate's end; while the credential cannot give another, the one held serves until it expires.
+A token is held by its binding, the digest of the certificate shown and the thumbprint it is bound to, so a new certificate, SVID or proof key is a new token.
+It is renewed when a third of its lifetime is left, never past the certificate's end, and a certificate past its end gets no new token, refused `usage`.
+While the Authority Plane cannot answer, a refusal of class `unavailable`, the token held serves until it expires; any other refusal, such as `invalid_client` for an identity suspended, drops it.
 A token is held only when it is the one asked: of the scheme asked, bound to the proof key or certificate asked, not expired; from the Authority Plane, also for `Resource` and from the issuer the Platform Plane publishes.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
 Its proofs follow Permguard's DPoP vectors, `contracts/vectors/dpop.json`: an EC P-256 or P-384 key signs `ES256` or `ES384`, an RSA key `PS256`, and nothing else: the vectors' `RS256` proof and `EdDSA` proofs are asserted not produced, an Ed25519 certificate refused since .NET signs no Ed25519 key.
@@ -250,7 +256,7 @@ TLS clients cannot verify a certificate under a URI subtree, so limit the CA wit
 With `ExpectIdentifier` the Data Plane must also show `Resource` as its certificate's URI SAN, on every connection, HTTP and gRPC, so a decision is proved to come from that Plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The client connects to every Plane itself and reads no proxy from the environment (`HTTPS_PROXY`, `HTTP_PROXY`): a connection is what its listener's profile, its certificate and its DPoP nonce belong to.
 
-### Your own credential
+### A credential of your own
 
 `ICredential` is an interface: a package outside the SDK implements it for a credential of its own, such as a cloud's identity or an Authority Plane of another product, with no change to the SDK.
 The client asks it three questions:
@@ -262,14 +268,16 @@ The client asks it three questions:
 | `TokenAsync`       | a `Token` for `request.Resource`, bound as `request.Binding` asks: `Certificate`, `cnf.x5t#S256`; `Dpop`, `cnf.jkt`       |
 
 `request.Endpoint` is the Permguard Authority Plane's token endpoint, which the SDK gives: `ExchangeCertificateAsync` presents the certificate (`tls_client_auth`), and `ExchangeAssertionAsync(jwt)` presents a JWT as a client assertion with a proof of the proof key.
-An extension that gets its JWT its own way reuses it, and one whose tokens come from elsewhere ignores it:
+An extension that gets its JWT its own way reuses it, and one whose tokens come from elsewhere ignores it.
+An example, written here only: a workload whose platform hands it a JWT of an `oidc` Identity Source over a local endpoint.
 
 ```csharp
 using Permguard;
 
-/// <summary>A JWT the platform the application runs on issues it, exchanged at the Permguard Authority Plane.</summary>
-public sealed class PlatformIdentity(Func<CancellationToken, Task<string>> platformJwt) : ICredential
+/// <summary>A JWT the platform hands this workload at a local endpoint, exchanged at the Authority Plane for a token bound to a key it makes once.</summary>
+public sealed class HandedJwt(Uri url) : ICredential
 {
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
     private readonly ProofKey key = ProofKey.Generate();
 
     // No certificate: TLS listeners only.
@@ -278,11 +286,16 @@ public sealed class PlatformIdentity(Func<CancellationToken, Task<string>> platf
 
     public ValueTask<ProofKey> ProofKeyAsync(CancellationToken cancellationToken) => ValueTask.FromResult(key);
 
-    public async ValueTask<Token> TokenAsync(TokenRequest request, CancellationToken cancellationToken) =>
-        await request.Endpoint.ExchangeAssertionAsync(await platformJwt(cancellationToken), cancellationToken);
+    // A JWT is spent at the token endpoint: one asked of the platform for each token.
+    public async ValueTask<Token> TokenAsync(TokenRequest request, CancellationToken cancellationToken)
+    {
+        var jwt = await Http.GetStringAsync(url, cancellationToken);
+        return await request.Endpoint.ExchangeAssertionAsync(jwt.Trim(), cancellationToken);
+    }
 }
 ```
 
+`new ClientOptions { Credential = new HandedJwt(new Uri("http://127.0.0.1:8080/jwt")) }` takes it as it takes a built-in; with no certificate to show, it reaches TLS listeners only, as a built-in JWT does.
 The client sends what `TokenAsync` returns only when it is bound as asked: a `Token` of type `DPoP` whose `Bound` is the proof key's `Jkt`, or of type `Bearer` whose `Bound` is the certificate's `x5t#S256`.
 
 ## Identifiers, references and selectors

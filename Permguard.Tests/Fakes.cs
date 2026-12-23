@@ -164,6 +164,8 @@ internal sealed class FakePermguard : IAsyncDisposable
     internal bool AlwaysNewNonce { get; set; }
     /// <summary>Whether `/token` answers at all.</summary>
     internal bool AuthorityDown { get; set; }
+    /// <summary>Whether `/token` refuses every credential, <c>invalid_client</c>, as for a suspended identity.</summary>
+    internal bool AuthorityRefuses { get; set; }
     /// <summary>A change to the token's claims, to issue what was not asked.</summary>
     internal Action<JsonObject>? Tamper { get; set; }
     /// <summary>Overrides of the token answer's `token_type`.</summary>
@@ -225,6 +227,7 @@ internal sealed class FakePermguard : IAsyncDisposable
         platform = "permguard://localhost/global/local/platform-plane",
         org = "localhost",
         partition = "global",
+        infrastructure = new { sources = new[] { new { name = "local", kind = "x509" } } },
         authority = new { identifier = DocumentAuthority, url = Platform, issuer = Issuer },
         audit = new { identifier = "permguard://localhost/global/local/audit-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         inventory = new { identifier = "permguard://localhost/global/local/inventory-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
@@ -234,6 +237,7 @@ internal sealed class FakePermguard : IAsyncDisposable
     private async Task<IResult> TokenAsync(HttpContext context)
     {
         if (AuthorityDown) return Results.StatusCode(503);
+        if (AuthorityRefuses) return Results.Json(new { error = "invalid_client" }, statusCode: 401);
         var form = await context.Request.ReadFormAsync();
         var certificate = await context.Connection.GetClientCertificateAsync();
         if (context.Request.Headers.Authorization.Count != 0)

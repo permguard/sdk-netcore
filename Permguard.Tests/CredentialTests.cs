@@ -203,6 +203,46 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
+    /// D-G6-3: a refusal of the Authority Plane drops the token held, which then no longer serves while the Authority
+    /// Plane is down.
+    /// </summary>
+    [Fact]
+    public async Task ARefusalAtTheAuthorityPlaneDropsTheHeldToken()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        fake.Lifetime = 9;
+        var (certificate, key) = pki.CertificateFor("developer", [Developer]);
+        await using var client = ClientOf(fake, "https", Credential.FromFiles(certificate, key));
+        await client.EvaluateAsync(Ask());
+        var sent = fake.Calls.Count;
+        await Task.Delay(TimeSpan.FromSeconds(6.5));
+        fake.AuthorityRefuses = true;
+        var refused = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+        Assert.Equal(("invalid_client", "authorization"), (refused.Code, refused.ErrorClass));
+        Assert.Equal(sent, fake.Calls.Count);
+        fake.AuthorityRefuses = false;
+        fake.AuthorityDown = true;
+        var down = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+        Assert.Equal(Refusal.Unavailable, down.ErrorClass);
+        Assert.Equal(sent, fake.Calls.Count);
+    }
+
+    /// <summary>An expired certificate gets no new token: <c>usage</c>, before anything is asked.</summary>
+    [Fact]
+    public async Task AnExpiredCertificateGetsNoToken()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        var (certificate, key) = pki.CertificateFor("expired", [Developer], notAfter: DateTimeOffset.UtcNow.AddSeconds(-10));
+        await using var client = ClientOf(fake, "https", Credential.FromFiles(certificate, key));
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+        Assert.Equal((Codes.Usage, "validation"), (refusal.Code, refusal.ErrorClass));
+        Assert.StartsWith($"the certificate of {Developer} expired at ", refusal.Detail);
+        Assert.Matches(@"expired at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z: no new token is asked with it; renew the certificate$",
+            refusal.Detail);
+        Assert.Empty(fake.Asks);
+    }
+
+    /// <summary>
     /// SEC-020: a certificate replaced on disk is the one the next connection shows, with a new token bound to it: a
     /// certificate, its token and the connection that shows them rotate together.
     /// </summary>
@@ -396,18 +436,79 @@ public sealed class CredentialTests : IDisposable
         {
             await using var client = ClientOf(tls, "https", Credential.FromToken(given, certificate));
             var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
-            Assert.Equal(Codes.Usage, refusal.Code);
-            Assert.Contains("cnf.x5t#S256", refusal.Detail);
+            Assert.Equal((Codes.Usage, "validation"), (refusal.Code, refusal.ErrorClass));
+            Assert.Equal("the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to listeners " +
+                "with mutual TLS only: this listener asks for no client certificate", refusal.Detail);
             Assert.Empty(tls.Calls);
         }
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() =>
             Credential.FromToken(AccessToken("""{"x5t#S256":"another"}""", 600), certificate)).Code);
     }
 
+    /// <summary>
+    /// D-G6-2: a token given names its one Plane by `aud`, a string or an array of one, checked when it is given; asked,
+    /// it is refused for another Plane, then toward a listener it does not reach, then expired.
+    /// </summary>
+    [Fact]
+    public async Task AGivenTokensAudIsAStringOrAnArrayOfOne()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var jkt = ProofKey.Of(key).Jkt;
+        var exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600;
+        string Given(string aud) =>
+            $"{Base64Url.Encode("""{"alg":"EdDSA","typ":"at+jwt"}"""u8)}.{Base64Url.Encode(Encoding.UTF8.GetBytes($$$"""{"exp":{{{exp}}}{{{aud}}},"cnf":{"jkt":"{{{jkt}}}"}}"""))}.c2ln";
+        var listed = Given($$""","aud":["{{FakePermguard.Resource}}"]""");
+        await using (var client = ClientOf(fake, "https", Credential.FromToken(listed, key)))
+        {
+            Assert.True((await client.EvaluateAsync(Ask())).Decision);
+        }
+        Assert.Equal(FakePermguard.Resource, Assert.Single(fake.Calls).Claims!["aud"]![0]!.GetValue<string>());
+        foreach (var aud in new[] { "", ""","aud":[]""", $$""","aud":["{{FakePermguard.Resource}}","other"]""", ""","aud":7""" })
+        {
+            var refusal = Assert.Throws<Refusal>(() => Credential.FromToken(Given(aud), key));
+            Assert.Equal((Codes.Usage, "the token given names no `aud`, the one Plane it is for: a string, or an array of one"),
+                (refusal.Code, refusal.Detail));
+        }
+        var other = "permguard://localhost/global/local/data-plane/dp-02";
+        var elsewhere = Assert.Throws<Refusal>(() => Credential.FromToken(listed, key)
+            .TokenAsync(new TokenRequest(other, TokenBinding.Dpop, null!), CancellationToken.None).AsTask().GetAwaiter().GetResult());
+        Assert.Equal((Codes.Usage, $"the token given is not for {other}: its `aud` names another destination"),
+            (elsewhere.Code, elsewhere.Detail));
+        var expired = Assert.Throws<Refusal>(() => Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), key)
+            .TokenAsync(new TokenRequest(FakePermguard.Resource, TokenBinding.Dpop, null!), CancellationToken.None).AsTask()
+            .GetAwaiter().GetResult());
+        Assert.Equal((Codes.Unauthenticated, "authorization"), (expired.Code, expired.ErrorClass));
+        Assert.Matches(@"^the token given expired at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z: a token given is never renewed$",
+            expired.Detail);
+    }
+
+    /// <summary>D-G6-2: a token is held by the thumbprint it is bound to: a proof key that changes asks a new token.</summary>
+    [Fact]
+    public async Task AProofKeyThatChangesIsANewToken()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        var own = new OwnTokens();
+        await using var client = new PdpClient($"https://127.0.0.1:{fake.Data}", new ClientOptions
+        {
+            Resource = FakePermguard.Resource,
+            Credential = own,
+            CaFile = pki.CaFile,
+        });
+        Assert.True((await client.EvaluateAsync(Ask())).Decision);
+        var before = own.Key.Jkt;
+        own.Key = ProofKey.Generate();
+        Assert.True((await client.EvaluateAsync(Ask())).Decision);
+        Assert.Equal(2, own.Asked.Count);
+        var last = fake.Calls.Last();
+        Assert.Equal((own.Key.Jkt, own.Key.Jkt), (last.ProofJkt, last.Claims!["cnf"]!["jkt"]!.GetValue<string>()));
+        Assert.NotEqual(before, last.ProofJkt);
+    }
+
     /// <summary>An extension: a credential of its own, outside the SDK, whose tokens come from a token service of its own.</summary>
     private sealed class OwnTokens : ICredential
     {
-        internal readonly ProofKey Key = ProofKey.Generate();
+        internal volatile ProofKey Key = ProofKey.Generate();
         internal readonly ConcurrentQueue<TokenRequest> Asked = new();
         internal string? Bound { get; init; }
 
@@ -574,25 +675,30 @@ public sealed class CredentialTests : IDisposable
         Assert.IsType<WorkloadApi>(Of((Credential.SpiffeSocketVariable, "unix:///run/spire/agent.sock")));
         Assert.Contains("spiffe://localhost/ns/checkout", Of((Credential.SpiffeSocketVariable, "unix:///run/spire/agent.sock"),
             (Credential.SpiffeIdVariable, "spiffe://localhost/ns/checkout")).ToString());
-        Assert.IsType<JwtAssertion>(Of((Credential.JwtFileVariable, "/run/ci/permguard.jwt")));
-        var refusals = new ((string, string)[] Variables, string[] Named)[]
+        var jwt = JwtFile(IssuerJwt("env"));
+        Assert.IsType<JwtAssertion>(Of((Credential.JwtFileVariable, jwt)));
+        const string none = "the environment names no credential: a certificate, PERMGUARD_CREDENTIAL_CERT and " +
+            "PERMGUARD_CREDENTIAL_KEY (PERMGUARD_CREDENTIAL_CHAIN for its intermediates); an SVID, " +
+            "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET (PERMGUARD_CREDENTIAL_SPIFFE_ID when it gives several); or a JWT, " +
+            "PERMGUARD_CREDENTIAL_JWT_FILE. SPIFFE_ENDPOINT_SOCKET alone names none";
+        const string halfCertificate = "a certificate is named by both PERMGUARD_CREDENTIAL_CERT and PERMGUARD_CREDENTIAL_KEY";
+        var refusals = new ((string, string)[] Variables, string Message)[]
         {
-            ([], [Credential.CertificateVariable, Credential.KeyVariable, Credential.ChainVariable, Credential.SpiffeSocketVariable,
-                Credential.SpiffeIdVariable, Credential.JwtFileVariable, "SPIFFE_ENDPOINT_SOCKET alone is none"]),
-            ([("SPIFFE_ENDPOINT_SOCKET", "unix:///s")], [Credential.SpiffeSocketVariable]),
-            ([(Credential.CertificateVariable, certificate)], [Credential.CertificateVariable, Credential.KeyVariable]),
-            ([(Credential.ChainVariable, pki.CaFile), (Credential.KeyVariable, key)], [Credential.CertificateVariable]),
-            ([(Credential.SpiffeIdVariable, "spiffe://localhost/x")], [Credential.SpiffeIdVariable, Credential.SpiffeSocketVariable]),
-            ([(Credential.JwtFileVariable, "j"), (Credential.SpiffeSocketVariable, "unix:///s")],
-                ["more than one", Credential.JwtFileVariable, Credential.SpiffeSocketVariable]),
-            ([(Credential.JwtFileVariable, "j"), (Credential.CertificateVariable, certificate), (Credential.KeyVariable, key)],
-                ["more than one", Credential.JwtFileVariable, Credential.CertificateVariable]),
+            ([], none),
+            ([(Credential.SpiffeEndpointSocketVariable, "unix:///s")], none),
+            ([(Credential.CertificateVariable, certificate)], halfCertificate),
+            ([(Credential.ChainVariable, pki.CaFile), (Credential.KeyVariable, key)], halfCertificate),
+            ([(Credential.SpiffeIdVariable, "spiffe://localhost/x")],
+                "an SVID is read from the Workload API PERMGUARD_CREDENTIAL_SPIFFE_SOCKET names: PERMGUARD_CREDENTIAL_SPIFFE_ID alone names none"),
+            ([(Credential.JwtFileVariable, jwt), (Credential.SpiffeSocketVariable, "unix:///s")],
+                "the environment names more than one credential (PERMGUARD_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one"),
+            ([(Credential.JwtFileVariable, jwt), (Credential.KeyVariable, key)],
+                "the environment names more than one credential (PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one"),
         };
-        foreach (var (variables, named) in refusals)
+        foreach (var (variables, message) in refusals)
         {
             var refusal = Assert.Throws<Refusal>(() => Of(variables));
-            Assert.Equal(Codes.Usage, refusal.Code);
-            foreach (var name in named) Assert.Contains(name, refusal.Detail);
+            Assert.Equal((Codes.Usage, "validation", message), (refusal.Code, refusal.ErrorClass, refusal.Detail));
         }
     }
 
@@ -620,30 +726,86 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// SEC-015: a JWT file others may read, or named through a link, is refused before any token is asked, in the CLI's
-    /// words.
+    /// SEC-015: a JWT file others may read, or named through a link, is refused when the credential is made, in the
+    /// CLI's words.
     /// </summary>
     [Fact]
-    public async Task Sec015AJwtFileOthersMayReadIsRefused()
+    public void Sec015AJwtFileOthersMayReadIsRefused()
     {
         if (OperatingSystem.IsWindows()) return;
-        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
         var file = JwtFile(IssuerJwt("j"));
         File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
-        await using (var client = ClientOf(fake, "https", Credential.FromJwtFile(file)))
-        {
-            Assert.Equal($"the JWT file {file}: may be read by others than its owner: chmod 600 it",
-                (await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()))).Detail);
-        }
+        Assert.Equal($"the JWT file {file}: may be read by others than its owner: chmod 600 it",
+            Assert.Throws<Refusal>(() => Credential.FromJwtFile(file)).Detail);
         File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         var linked = Path.Combine(pki.Directory, "linked.jwt");
         File.CreateSymbolicLink(linked, file);
-        await using (var client = ClientOf(fake, "https", Credential.FromJwtFile(linked)))
-        {
-            Assert.Contains("is a link: name the file itself",
-                (await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()))).Detail);
-        }
-        Assert.Empty(fake.Asks);
+        Assert.Contains("is a link: name the file itself", Assert.Throws<Refusal>(() => Credential.FromJwtFile(linked)).Detail);
+    }
+
+    /// <summary>D-G6-2: a JWT file is read when the credential is made: a missing file, or one that holds no JWT, is refused then.</summary>
+    [Fact]
+    public void AJwtFileIsReadWhenMade()
+    {
+        var missing = Assert.Throws<Refusal>(() => Credential.FromJwtFile(Path.Combine(pki.Directory, "none.jwt")));
+        Assert.Equal(Codes.Usage, missing.Code);
+        Assert.Contains("the JWT file", missing.Detail);
+        var garbage = JwtFile("not a jwt");
+        var refusal = Assert.Throws<Refusal>(() => Credential.FromJwtFile(garbage));
+        Assert.Equal(Codes.Usage, refusal.Code);
+        Assert.DoesNotContain("not a jwt", refusal.Detail);
+    }
+
+    /// <summary>
+    /// D-G6-3: the certificate, key and chain files are read when the credential is made, so a missing one is refused
+    /// then; read again when they change, the certificate held serving while a replacement is half-written.
+    /// </summary>
+    [Fact]
+    public async Task CertificateFilesAreReadWhenMadeAndAgainWhenTheyChange()
+    {
+        var missing = Assert.Throws<Refusal>(() =>
+            Credential.FromFiles(Path.Combine(pki.Directory, "none.pem"), Path.Combine(pki.Directory, "none.key")));
+        Assert.Equal((Codes.Usage, "validation"), (missing.Code, missing.ErrorClass));
+        var (certificate, key) = pki.CertificateFor("rotating", [Developer]);
+        var credential = Credential.FromFiles(certificate, key);
+        var first = (await credential.CertificateAsync(CancellationToken.None))!;
+        File.WriteAllText(certificate, "-----BEGIN CERTIFICATE-----\nhalf");
+        File.SetLastWriteTimeUtc(certificate, DateTime.UtcNow.AddSeconds(3));
+        Assert.Same(first, await credential.CertificateAsync(CancellationToken.None));
+        pki.CertificateFor("rotating", [Developer]);
+        File.SetLastWriteTimeUtc(certificate, DateTime.UtcNow.AddSeconds(6));
+        var second = (await credential.CertificateAsync(CancellationToken.None))!;
+        Assert.NotEqual(first.X5t, second.X5t);
+        Assert.Equal(second.ProofKey.Jkt, (await credential.ProofKeyAsync(CancellationToken.None)).Jkt);
+    }
+
+    /// <summary>D-G6-2: <c>FromSpiffe</c> with no socket reads <c>SPIFFE_ENDPOINT_SOCKET</c>; neither is refused naming both.</summary>
+    [Fact]
+    public void FromSpiffeWithoutASocketReadsTheStandardVariable()
+    {
+        Assert.Equal("unix:///run/spire/agent.sock", WorkloadApi.Socket(null,
+            name => name == Credential.SpiffeEndpointSocketVariable ? "unix:///run/spire/agent.sock" : null));
+        Assert.Equal("tcp://127.0.0.1:8081", WorkloadApi.Socket("tcp://127.0.0.1:8081", _ => "unix:///run/spire/agent.sock"));
+        var refusal = Assert.Throws<Refusal>(() => WorkloadApi.Socket(null, _ => null));
+        Assert.Equal((Codes.Usage, "an SVID is read from the Workload API: its socket, or SPIFFE_ENDPOINT_SOCKET"),
+            (refusal.Code, refusal.Detail));
+        if (Environment.GetEnvironmentVariable(Credential.SpiffeEndpointSocketVariable) is not null) return;
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromSpiffe()).Code);
+        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromSpiffe(null, "spiffe://localhost/x")).Code);
+    }
+
+    /// <summary>
+    /// The Platform Plane's document carries `infrastructure.sources`, required at a861fe000, and may carry members this
+    /// SDK does not know: both are read past, never refused.
+    /// </summary>
+    [Fact]
+    public void APlatformDocumentWithItsInfrastructureIsRead()
+    {
+        var record = PlatformPlane.Parse(Encoding.UTF8.GetBytes(
+            """{"version":1,"platform":"permguard://acme.com/global/eu-west-1/platform-plane","org":"acme.com","partition":"global","infrastructure":{"sources":[{"name":"acme-ca","kind":"x509"},{"name":"mesh","kind":"spiffe"}]},"authority":{"identifier":"permguard://acme.com/global/eu-west-1/authority-plane","url":"https://ap.acme.com:8443","issuer":"https://ap.acme.com:8443"},"audit":{},"inventory":{},"digest":"sha256:00","a-later-member":{"any":[1]}}"""));
+        Assert.NotNull(record);
+        Assert.Equal(("permguard://acme.com/global/eu-west-1/authority-plane", "https://ap.acme.com:8443"),
+            (record.Authority.ToString(), record.Issuer));
     }
 
     /// <summary>A certificate with its chain in a file of its own: the intermediates follow the certificate on the wire.</summary>
@@ -679,7 +841,8 @@ public sealed class CredentialTests : IDisposable
         });
         var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
         Assert.Equal(Codes.Usage, refusal.Code);
-        Assert.Contains(PlatformPlane.EndpointVariable, refusal.Detail);
+        Assert.Equal("a credential that exchanges at the token endpoint needs the Platform Plane, where the Authority Plane " +
+            $"is read: ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}", refusal.Detail);
         Assert.Empty(fake.Calls);
     }
 
@@ -738,6 +901,15 @@ public sealed class CredentialTests : IDisposable
             Credential = credential,
             PlatformEndpoint = "http://localhost:11443",
         })).Code);
+        // D-G6.s-10: the same words in the six SDKs.
+        var path = Assert.Throws<Refusal>(() => new PdpClient("https://127.0.0.1:7443", new ClientOptions
+        {
+            Resource = FakePermguard.Resource,
+            Credential = credential,
+            PlatformEndpoint = "https://p.acme.com/platform",
+        }));
+        Assert.Equal((Codes.Usage, "the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: not \"https://p.acme.com/platform\""),
+            (path.Code, path.Detail));
         // The client makes every connection itself: a gRPC handler of the caller's is refused.
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("grpcs://127.0.0.1:7443", new ClientOptions
         {

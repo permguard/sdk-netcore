@@ -32,6 +32,11 @@ public static class Credential
     public const string SpiffeIdVariable = "PERMGUARD_CREDENTIAL_SPIFFE_ID";
     /// <summary>A file holding one JWT of an <c>oidc</c> source, read again for each token, readable by its owner alone.</summary>
     public const string JwtFileVariable = "PERMGUARD_CREDENTIAL_JWT_FILE";
+    /// <summary>
+    /// Where every SPIFFE library finds the Workload API: <see cref="FromSpiffe"/> reads it when it is given no socket;
+    /// alone it is no credential, and <see cref="FromEnv"/> never reads it.
+    /// </summary>
+    public const string SpiffeEndpointSocketVariable = "SPIFFE_ENDPOINT_SOCKET";
 
     /// <summary>
     /// The one credential the environment names: <c>PERMGUARD_CREDENTIAL_CERT</c> with <c>PERMGUARD_CREDENTIAL_KEY</c>,
@@ -48,19 +53,22 @@ public static class Credential
         var (certificate, key, chain) = (Named(CertificateVariable), Named(KeyVariable), Named(ChainVariable));
         var (socket, spiffeId) = (Named(SpiffeSocketVariable), Named(SpiffeIdVariable));
         var jwt = Named(JwtFileVariable);
-        var named = new List<string>();
-        if (certificate is not null || key is not null || chain is not null) named.Add($"{CertificateVariable} and {KeyVariable}");
-        if (socket is not null || spiffeId is not null) named.Add(SpiffeSocketVariable);
-        if (jwt is not null) named.Add(JwtFileVariable);
-        switch (named.Count)
+        var groups = 0;
+        if (certificate is not null || key is not null || chain is not null) groups++;
+        if (socket is not null || spiffeId is not null) groups++;
+        if (jwt is not null) groups++;
+        switch (groups)
         {
             case 0:
                 throw Refusal.Usage(
-                    $"the environment names no credential: {CertificateVariable} with {KeyVariable} (and {ChainVariable}), " +
-                    $"{SpiffeSocketVariable} (and {SpiffeIdVariable}), or {JwtFileVariable}; SPIFFE_ENDPOINT_SOCKET alone is none");
+                    $"the environment names no credential: a certificate, {CertificateVariable} and {KeyVariable} " +
+                    $"({ChainVariable} for its intermediates); an SVID, {SpiffeSocketVariable} ({SpiffeIdVariable} when it " +
+                    $"gives several); or a JWT, {JwtFileVariable}. {SpiffeEndpointSocketVariable} alone names none");
             case > 1:
+                var set = new[] { CertificateVariable, KeyVariable, ChainVariable, SpiffeSocketVariable, SpiffeIdVariable, JwtFileVariable }
+                    .Where(name => Named(name) is not null);
                 throw Refusal.Usage(
-                    $"the environment names more than one credential ({string.Join("; ", named)}): a client proves itself with one");
+                    $"the environment names more than one credential ({string.Join(", ", set)}): a client has one");
         }
         if (jwt is not null) return FromJwtFile(jwt);
         if (socket is not null || spiffeId is not null)
@@ -68,17 +76,19 @@ public static class Credential
             return socket is not null
                 ? FromSpiffe(socket, spiffeId)
                 : throw Refusal.Usage(
-                    $"{SpiffeIdVariable} names an SVID of the Workload API {SpiffeSocketVariable} names, and it names none");
+                    $"an SVID is read from the Workload API {SpiffeSocketVariable} names: {SpiffeIdVariable} alone names none");
         }
         if (certificate is null || key is null)
-            throw Refusal.Usage($"a certificate is named with its key: {CertificateVariable} and {KeyVariable}");
+            throw Refusal.Usage($"a certificate is named by both {CertificateVariable} and {KeyVariable}");
         return FromFiles(certificate, key, chain);
     }
 
     /// <summary>
-    /// A certificate, its key and, when it chains to its source's CA through intermediates, the chain, PEM, read now and
-    /// again whenever any changes: the certificate's one URI SAN is the identifier it proves, the key the
-    /// certificate's (PKCS#8, SEC1 or PKCS#1), readable by its owner only.
+    /// A certificate, its key and, when it chains to its source's CA through intermediates, the chain, PEM, read now, so
+    /// a missing or unreadable file is refused <c>usage</c> here, and again whenever any changes; while what is read
+    /// holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
+    /// The certificate's one URI SAN is the identifier it proves, the key the certificate's (PKCS#8, SEC1 or PKCS#1),
+    /// readable by its owner only.
     /// </summary>
     public static ICredential FromFiles(string certificateFile, string keyFile, string? chainFile = null)
     {
@@ -91,23 +101,25 @@ public static class Credential
     }
 
     /// <summary>
-    /// The X.509-SVID the SPIFFE Workload API at <paramref name="socket"/> gives, the one of <paramref name="spiffeId"/>
-    /// when it gives several; fetched again at half its validity.
+    /// The X.509-SVID the SPIFFE Workload API at <paramref name="socket"/> gives, <c>SPIFFE_ENDPOINT_SOCKET</c> when it
+    /// is null: the caller chose SPIFFE, and the standard variable says where the Workload API is. Neither is refused
+    /// <c>usage</c>, naming both. The one of <paramref name="spiffeId"/> when it gives several; fetched again at half its
+    /// validity.
     /// </summary>
-    public static ICredential FromSpiffe(string socket, string? spiffeId = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(socket);
-        return new WorkloadApi(socket, spiffeId);
-    }
+    public static ICredential FromSpiffe(string? socket = null, string? spiffeId = null) =>
+        new WorkloadApi(WorkloadApi.Socket(socket, Environment.GetEnvironmentVariable), spiffeId);
 
     /// <summary>
-    /// A file holding one JWT of an <c>oidc</c> source, read again for each token, as the agent of its issuer keeps it
-    /// fresh, and only when nobody but its owner reads it: presented at the token endpoint as a client assertion with a
+    /// A file holding one JWT of an <c>oidc</c> source, read now, so a missing file, one others may read or one that
+    /// holds no JWT is refused <c>usage</c> here, and again for each token, as the agent of its issuer keeps it fresh,
+    /// and only when nobody but its owner reads it: presented at the token endpoint as a client assertion with a
     /// DPoP proof of a key the credential makes in memory. It has no certificate: it reaches TLS listeners only.
     /// </summary>
     public static ICredential FromJwtFile(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!Jwt.Compact(CredentialFiles.ReadPrivate(path, "the JWT file").Trim()))
+            throw Refusal.Usage($"the JWT file {path} holds no JWT: one compact JWS, three base64url parts");
         return new JwtAssertion(_ => Task.FromResult(CredentialFiles.ReadPrivate(path, "the JWT file")), $"the JWT file {path}");
     }
 
@@ -142,7 +154,8 @@ public static class Credential
 }
 
 /// <summary>
-/// The built-in certificate credential: a certificate, its key and its chain in files, read again when any changes;
+/// The built-in certificate credential: a certificate, its key and its chain in files, read when it is made and again
+/// when any changes, the certificate held serving while what is read is unusable and it has not expired;
 /// its token exchanged at the token endpoint by the certificate itself (<c>tls_client_auth</c>).
 /// </summary>
 internal sealed class CertificateFiles(string certificate, string key, string? chain) : ICredential
@@ -167,10 +180,24 @@ internal sealed class CertificateFiles(string certificate, string key, string? c
         {
             if (held is not null && stamp == now) return held;
         }
-        var certificates = CredentialFiles.ReadPublic(certificate, "the certificate file");
-        if (chain is not null) certificates += "\n" + CredentialFiles.ReadPublic(chain, "the chain file");
-        var keyPem = CredentialFiles.ReadPrivate(key, "the private key");
-        var read = CredentialCertificate.FromPem(certificates, keyPem, certificate);
+        CredentialCertificate read;
+        try
+        {
+            var certificates = CredentialFiles.ReadPublic(certificate, "the certificate file");
+            if (chain is not null) certificates += "\n" + CredentialFiles.ReadPublic(chain, "the chain file");
+            var keyPem = CredentialFiles.ReadPrivate(key, "the private key");
+            read = CredentialCertificate.FromPem(certificates, keyPem, certificate);
+        }
+        catch (Refusal)
+        {
+            // Files halfway through their replacement: the certificate held serves until it expires, and they are
+            // read again on the next ask.
+            lock (gate)
+            {
+                if (held is not null && held.NotAfter > DateTimeOffset.UtcNow) return held;
+            }
+            throw;
+        }
         lock (gate)
         {
             if (held is null || held.Digest != read.Digest) held = read;
@@ -214,7 +241,8 @@ internal sealed class JwtAssertion(Func<CancellationToken, Task<string>> jwt, st
 /// <c>DPoP</c> one comes with the key its <c>cnf.jkt</c> names and reaches TLS listeners, with a proof of that key; a
 /// certificate-bound one comes with the certificate its <c>cnf.x5t#S256</c> names and reaches the listeners that ask for
 /// it. It is checked when it is given, an access token (<c>typ</c> <c>at+jwt</c>) bound to that key, with an
-/// <c>exp</c>; and before it is sent, for the resource asked, bound as the listener asks, not expired.
+/// <c>exp</c> and an <c>aud</c>, a string or an array of one; and before it is sent, in this order: for the resource
+/// asked (<c>usage</c>), bound as the listener asks (<c>usage</c>), not expired (<c>unauthenticated</c>).
 /// </summary>
 internal sealed class GivenToken : ICredential
 {
@@ -222,7 +250,7 @@ internal sealed class GivenToken : ICredential
     private readonly TokenType type;
     private readonly ProofKey proofKey;
     private readonly CredentialCertificate? certificate;
-    private readonly JsonElement claims;
+    private readonly string audience;
     private readonly DateTimeOffset expiresAt;
     private readonly string bound;
 
@@ -241,13 +269,14 @@ internal sealed class GivenToken : ICredential
                 $"the token given is not bound to the key given with it: its `cnf` names no `{member}` of " +
                 (type == TokenType.DPoP ? "that key" : "that certificate"));
         }
+        audience = Jwt.GivenAudience(read) ??
+            throw Refusal.Usage("the token given names no `aud`, the one Plane it is for: a string, or an array of one");
         if (!read.TryGetProperty("exp", out var exp) || !exp.TryGetInt64(out var seconds))
             throw Refusal.Usage("the token given has no `exp`: a token given is never renewed, and ends when it expires");
         this.token = token;
         this.type = type;
         this.proofKey = proofKey;
         this.certificate = certificate;
-        claims = read;
         expiresAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
         bound = expected;
     }
@@ -259,16 +288,16 @@ internal sealed class GivenToken : ICredential
 
     public ValueTask<Token> TokenAsync(TokenRequest request, CancellationToken cancellationToken)
     {
-        if (!Jwt.ForAudience(claims, request.Resource))
+        if (audience != request.Resource)
             throw Refusal.Usage($"the token given is not for {request.Resource}: its `aud` names another destination");
         if (type == TokenType.Bearer && request.Binding == TokenBinding.Dpop)
         {
             throw Refusal.Usage(
-                "the token given is bound to its certificate (`cnf.x5t#S256`): it serves a listener that asks for the " +
-                "certificate, and this one runs TLS without");
+                "the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to listeners with " +
+                "mutual TLS only: this listener asks for no client certificate");
         }
         if (expiresAt <= DateTimeOffset.UtcNow)
-            throw Refusal.NotAuthenticated($"the token given expired at {expiresAt:O}: a token given is never renewed");
+            throw Refusal.NotAuthenticated($"the token given expired at {Refusal.Utc(expiresAt)}: a token given is never renewed");
         return ValueTask.FromResult(new Token(token, type, expiresAt, bound));
     }
 
