@@ -17,7 +17,7 @@ public static class Codes
     public const string ConnectFailed = "connect_failed";
     /// <summary>A server reached that is not the Data Plane named: its certificate does not name the resource as its URI SAN.</summary>
     public const string IdentityMismatch = "identity_mismatch";
-    /// <summary>A listener that asks for a client certificate, reached with an access key or a given token, which have none.</summary>
+    /// <summary>A listener that asks for a client certificate, reached with a credential that has none.</summary>
     public const string TlsClientCertificateRequired = "tls_client_certificate_required";
     /// <summary>The call's timeout passed in the client.</summary>
     public const string Timeout = "timeout";
@@ -35,9 +35,9 @@ public static class Codes
     public const string PlaneNotReady = "plane_not_ready";
     /// <summary>A restored Authority Plane serves nothing before its restore is reconciled.</summary>
     public const string RestoreNotReconciled = "restore_not_reconciled";
-    /// <summary>The token was asked for a destination the rights do not give the caller (RFC 8707).</summary>
+    /// <summary>The token was asked for a destination the permissions do not give the caller (RFC 8707).</summary>
     public const string InvalidTarget = "invalid_target";
-    /// <summary>The authorization details asked go beyond what the rights give (RFC 9396).</summary>
+    /// <summary>The authorization details asked go beyond what the permissions give (RFC 9396).</summary>
     public const string InvalidAuthorizationDetails = "invalid_authorization_details";
     /// <summary>A DPoP proof must carry the replica's nonce: the client signs again with it, once (RFC 9449, section 8).</summary>
     public const string UseDpopNonce = "use_dpop_nonce";

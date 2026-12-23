@@ -25,10 +25,10 @@ internal sealed class GrpcTransport : ITransport
         proofAddress = ProofAddress(endpoint);
         this.caller = caller;
         headers = options.Headers;
-        channels = new Rotating<GrpcChannel>(attested =>
+        channels = new Rotating<GrpcChannel>(shown =>
         {
             var channelOptions = given ?? new GrpcChannelOptions();
-            channelOptions.HttpHandler = caller.Handler(attested);
+            channelOptions.HttpHandler = caller.Handler(shown);
             return GrpcChannel.ForAddress(address, channelOptions);
         }, options.Timeout);
     }
@@ -78,7 +78,7 @@ internal sealed class GrpcTransport : ITransport
         CancellationToken cancellationToken)
     {
         var showing = await caller.ShowingAsync(cancellationToken).ConfigureAwait(false);
-        var (channel, renewed) = channels.For(showing.Attested);
+        var (channel, renewed) = channels.For(showing.Shown);
         if (renewed) nonce = null;
         var client = new Proto.PolicyDecisionPoint.PolicyDecisionPointClient(channel);
         for (var attempt = 0; ; attempt++)

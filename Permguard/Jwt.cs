@@ -18,6 +18,10 @@ internal static class Jwt
     /// <summary>The claims of <paramref name="token"/>, or null when it is no JWT.</summary>
     internal static JsonElement? Claims(string token) => Part(token, 1);
 
+    /// <summary>Whether <paramref name="claims"/> name <paramref name="resource"/> as their one <c>aud</c>.</summary>
+    internal static bool ForAudience(JsonElement claims, string resource) =>
+        claims.TryGetProperty("aud", out var aud) && aud.ValueKind == JsonValueKind.String && aud.GetString() == resource;
+
     private static JsonElement? Part(string token, int index)
     {
         var parts = token.Split('.');

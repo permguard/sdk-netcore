@@ -4,9 +4,10 @@
 #
 # Starts the Permguard PERMGUARD_CONTRACT pins as two all-in-one processes on loopback, one whose
 # Planes listen over TLS (config.local-tls.yml) and one over mutual TLS (config.local-mtls.yml), and
-# in each: gives the development administrator `zone-manager` on its Control Plane, creates a service
-# account `sdk` of the tenant `application` with an access key and `evaluator` on every Data Plane,
-# and publishes a ledger `e2e/policies` that permits `User:alice` to `read` and nothing else. Waits
+# in each: gives the development administrator `zone-manager` on its Control Plane, makes the workload
+# `sdk` of the tenant `application`, proved by a certificate of the development CA (the Identity Source
+# `local`), with `evaluator` on every Data Plane, and publishes a ledger `e2e/policies` that permits
+# `User:alice` to `read` and nothing else. Waits
 # until each Data Plane serves it, writes what the end-to-end test needs to `e2e.json`, and prints the
 # directory it works in; `scripts/e2e-server.sh stop <directory>` stops both servers.
 #
@@ -104,7 +105,7 @@ prepare() {
   volume="$(sed -n 's/^working_dir: *//p' "$dir/config.yml")"
   tls="$dir/$volume/tls"
   platform="https://localhost:$((11443 + shift))"
-  # By the DNS name the Planes' attestations hold beside their identifier, which the CLI and a
+  # By the DNS name the Planes' credentials hold beside their identifier, which the CLI and a
   # client check.
   control="https://localhost:$((6443 + shift))"
   data="https://localhost:$((7443 + shift))"
@@ -130,18 +131,26 @@ prepare() {
     HOME="$dir/home" \
       PERMGUARD_PLATFORM="$domain/platform-plane" PERMGUARD_PLATFORM_ENDPOINT="$platform" \
       PERMGUARD_PLATFORM_ANCHOR="$tls/ca.pem" PERMGUARD_TLS_CA_FILE="$tls/ca.pem" \
-      PERMGUARD_TLS_CERT_FILE="$tls/$person.pem" PERMGUARD_TLS_KEY_FILE="$tls/$person.key" \
+      PERMGUARD_CREDENTIAL_CERT="$tls/$person.pem" PERMGUARD_CREDENTIAL_KEY="$tls/$person.key" \
       "$bin/permguard" "$@"
   }
   local administrator="$domain/authority-plane/tenants/administration/identity/administrator"
-  pg administrator authority rights set "$administrator" --resource "$domain/control-plane/local" \
-    --scope 'zone-manager@plane/control/*' > /dev/null
+  pg administrator authority identities permissions attach administrator --tenant administration \
+    --resource "$domain/control-plane/local" --permission 'zone-manager@plane/control/*' > /dev/null
   # The change revoked the administrator's tokens: none is kept.
   rm -rf "$dir/home/.permguard/cli/tokens"
-  pg administrator authority service-accounts create sdk --tenant application > /dev/null
-  pg administrator authority keys create sdk --tenant application --secret-out "$dir/sdk.key" > /dev/null
-  pg administrator authority rights set "$domain/authority-plane/tenants/application/service-account/sdk" \
-    --resource "$domain/data-plane/" --scope 'evaluator@plane/data/tenant/application/profile/native/*' > /dev/null
+  # The workload's certificate, signed by the development CA the Identity Source `local` holds: its one SAN URI
+  # the workload's Permguard ID, its key P-256 PKCS#8 and its owner's alone.
+  local workload="$domain/authority-plane/tenants/application/workload/sdk"
+  (umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/sdk.key" 2> /dev/null)
+  openssl req -new -key "$dir/sdk.key" -subj "/CN=sdk" -out "$dir/sdk.csr" 2> /dev/null
+  printf 'subjectAltName=URI:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' \
+    "$workload" > "$dir/sdk.ext"
+  openssl x509 -req -in "$dir/sdk.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
+    -extfile "$dir/sdk.ext" -out "$dir/sdk.pem" 2> /dev/null
+  pg administrator authority identities create sdk --tenant application --source local --subject "$workload" > /dev/null
+  pg administrator authority identities permissions attach sdk --tenant application \
+    --resource "$domain/data-plane/" --permission 'evaluator@plane/data/tenant/application/profile/native/*' > /dev/null
   PERMGUARD_CONTROL_PLANE="$domain/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
     pg administrator zones create e2e > /dev/null
   PERMGUARD_CONTROL_PLANE="$domain/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
@@ -166,9 +175,9 @@ prepare() {
     if curl -fsS --cacert "$tls/ca.pem" --cert "$tls/developer.pem" --key "$tls/developer.key" -X POST \
       "$data/access/v1/evaluation" -H 'content-type: application/json' ${authorization[@]+"${authorization[@]}"} \
       -d "$request" 2>/dev/null | grep -q '"decision":true'; then
-      printf '"%s": {"platform": "%s", "data": "%s", "ca": "%s", "certificate": "%s", "key": "%s", "secret_key_file": "%s"}' \
+      printf '"%s": {"platform": "%s", "data": "%s", "ca": "%s", "certificate": "%s", "key": "%s", "workload_certificate": "%s", "workload_key": "%s"}' \
         "$name" "$platform" "localhost:$((7443 + shift))" "$tls/ca.pem" "$tls/developer.pem" "$tls/developer.key" \
-        "$dir/sdk.key"
+        "$dir/sdk.pem" "$dir/sdk.key"
       return 0
     fi
     sleep 1

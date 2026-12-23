@@ -25,7 +25,8 @@ public sealed class DataPlaneE2ETests
         }
     }
 
-    private sealed record Server(string Platform, string Data, string Ca, string Certificate, string Key, string SecretKeyFile);
+    private sealed record Server(string Platform, string Data, string Ca, string Certificate, string Key,
+        string WorkloadCertificate, string WorkloadKey);
 
     private static (string Resource, Server Tls, Server Mtls) Servers()
     {
@@ -34,7 +35,8 @@ public sealed class DataPlaneE2ETests
         {
             var server = document.RootElement.GetProperty(name);
             string Text(string field) => server.GetProperty(field).GetString()!;
-            return new Server(Text("platform"), Text("data"), Text("ca"), Text("certificate"), Text("key"), Text("secret_key_file"));
+            return new Server(Text("platform"), Text("data"), Text("ca"), Text("certificate"), Text("key"),
+                Text("workload_certificate"), Text("workload_key"));
         }
         return (document.RootElement.GetProperty("resource").GetString()!, Of("tls"), Of("mtls"));
     }
@@ -46,11 +48,11 @@ public sealed class DataPlaneE2ETests
         Action = new PdpAction("read"),
     };
 
-    private static PdpClient ClientOf(string scheme, Server server, string resource, Credentials? credentials) =>
+    private static PdpClient ClientOf(string scheme, Server server, string resource, ICredential? credential) =>
         new($"{scheme}://{server.Data}", new ClientOptions
         {
-            Resource = credentials is null ? null : resource,
-            Credentials = credentials,
+            Resource = credential is null ? null : resource,
+            Credential = credential,
             PlatformEndpoint = server.Platform,
             CaFile = server.Ca,
             Timeout = TimeSpan.FromSeconds(30),
@@ -117,25 +119,28 @@ public sealed class DataPlaneE2ETests
     /// <summary>
     /// With a credential, the token got at the Authority Plane the Platform Plane names, for the Data Plane named, and
     /// proved on the wire: a certificate on a TLS listener takes a DPoP token, on an mTLS listener a certificate-bound
-    /// one; an access key takes a bearer on TLS and never reaches an mTLS listener. Each caller is authenticated: its
-    /// signed response is answered.
+    /// one, a person's (the development developer's) and a workload's, <c>…/tenants/application/workload/sdk</c>, whose
+    /// identity admits the development CA's Identity Source and holds <c>evaluator</c> on every Data Plane. Each caller
+    /// is authenticated: its signed response is answered. A credential without a certificate, a JWT, never reaches an
+    /// mTLS listener, and no JWT is read.
     /// </summary>
     [E2EFact]
     [Trait("Category", "E2E")]
     public async Task EveryCredentialGetsItsTokenAndProvesIt()
     {
         var (resource, tls, mtls) = Servers();
-        var cases = new (string Name, Server Server, Credentials Credentials)[]
+        var cases = new (string Name, Server Server, ICredential Credential)[]
         {
-            ("a certificate on TLS", tls, Credentials.FromFiles(tls.Certificate, tls.Key)),
-            ("a certificate on mTLS", mtls, Credentials.FromFiles(mtls.Certificate, mtls.Key)),
-            ("an access key on TLS", tls, Credentials.FromSecretKeyFile(tls.SecretKeyFile)),
+            ("a person's certificate on TLS", tls, Credential.FromFiles(tls.Certificate, tls.Key)),
+            ("a person's certificate on mTLS", mtls, Credential.FromFiles(mtls.Certificate, mtls.Key)),
+            ("a workload's certificate on TLS", tls, Credential.FromFiles(tls.WorkloadCertificate, tls.WorkloadKey)),
+            ("a workload's certificate on mTLS", mtls, Credential.FromFiles(mtls.WorkloadCertificate, mtls.WorkloadKey)),
         };
-        foreach (var (name, server, credentials) in cases)
+        foreach (var (name, server, credential) in cases)
         {
             foreach (var scheme in new[] { "https", "grpcs" })
             {
-                await using var client = ClientOf(scheme, server, resource, credentials);
+                await using var client = ClientOf(scheme, server, resource, credential);
                 Assert.True((await client.EvaluateAsync(Ask("alice"))).Decision, $"{name}, {scheme}: alice reads");
                 var signed = await client.EvaluateAsync(Ask("alice") with { RequestNonce = "ZTJlLW5vbmNlLTE2LWJ5dGVz" });
                 Assert.NotNull(signed.Attestation);
@@ -143,11 +148,18 @@ public sealed class DataPlaneE2ETests
             }
         }
 
+        var read = 0;
+        var jwt = Credential.FromJwtProvider(_ =>
+        {
+            Interlocked.Increment(ref read);
+            return Task.FromResult("e30.e30.c2ln");
+        });
         foreach (var scheme in new[] { "https", "grpcs" })
         {
-            await using var keyOnMtls = ClientOf(scheme, mtls, resource, Credentials.FromSecretKeyFile(mtls.SecretKeyFile));
-            var refusal = await Assert.ThrowsAsync<Refusal>(() => keyOnMtls.EvaluateAsync(Ask("alice")));
+            await using var jwtOnMtls = ClientOf(scheme, mtls, resource, jwt);
+            var refusal = await Assert.ThrowsAsync<Refusal>(() => jwtOnMtls.EvaluateAsync(Ask("alice")));
             Assert.Equal(("validation", Codes.TlsClientCertificateRequired), (refusal.ErrorClass, refusal.Code));
         }
+        Assert.Equal(0, read);
     }
 }

@@ -14,19 +14,20 @@ public sealed class ClientOptions
     /// The identifier of the Data Plane the client asks, such as
     /// <c>permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01</c>: the <c>resource</c> every token is
     /// asked for. Given by the caller, never taken from what the server says; required with
-    /// <see cref="Credentials"/>.
+    /// <see cref="Credential"/>.
     /// </summary>
     public string? Resource { get; init; }
 
     /// <summary>
-    /// What the client proves who it is with: <see cref="Permguard.Credentials.FromEnv"/> and the other ways it is
-    /// named. None: the client sends no credential, as to a development Data Plane that asks none.
+    /// What the client proves itself with: <see cref="Permguard.Credential.FromEnv"/>, another built-in, or an
+    /// <see cref="ICredential"/> of its own. None: the client sends no credential, as to a development Data Plane that
+    /// asks none.
     /// </summary>
-    public Credentials? Credentials { get; init; }
+    public ICredential? Credential { get; init; }
 
     /// <summary>
-    /// The Platform Plane's address, <c>https://platform.acme.com:11443</c>, where the client reads the Authority
-    /// Plane its tokens are asked of; <c>PERMGUARD_PLATFORM_ENDPOINT</c> when not set.
+    /// The Platform Plane's address, <c>https://platform.acme.com:11443</c>, where a credential's token endpoint reads
+    /// the Authority Plane its tokens are asked of; <c>PERMGUARD_PLATFORM_ENDPOINT</c> when not set.
     /// </summary>
     public string? PlatformEndpoint { get; init; }
 

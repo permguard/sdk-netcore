@@ -28,7 +28,7 @@ internal sealed class HttpTransport : ITransport
         // held is that connection's as far as .NET lets a client tell (D-WP27-3).
         var test = options.TestHttpClient;
         if (test is not null) test.BaseAddress = new Uri(baseAddress);
-        connections = new Rotating<HttpClient>(attested => test ?? new HttpClient(caller.Handler(attested))
+        connections = new Rotating<HttpClient>(shown => test ?? new HttpClient(caller.Handler(shown))
         {
             BaseAddress = new Uri(baseAddress),
             DefaultRequestVersion = HttpVersion.Version20,
@@ -66,7 +66,7 @@ internal sealed class HttpTransport : ITransport
         HttpMethod method, string path, object? body, CancellationToken cancellationToken)
     {
         var showing = await caller.ShowingAsync(cancellationToken).ConfigureAwait(false);
-        var (client, renewed) = connections.For(showing.Attested);
+        var (client, renewed) = connections.For(showing.Shown);
         if (renewed) nonce = null;
         for (var attempt = 0; ; attempt++)
         {
@@ -184,25 +184,25 @@ internal sealed class HttpTransport : ITransport
 }
 
 /// <summary>
-/// The connections of one attestation: a new attestation is a new client, so no connection shows a certificate its
+/// The connections of one certificate: a new certificate is a new client, so no connection shows a certificate its
 /// token does not name (SEC-020); the one before it is disposed once the calls on it are past their timeout.
-/// Without an attestation, one client serves for the transport's life.
+/// Without a certificate, one client serves for the transport's life.
 /// </summary>
-internal sealed class Rotating<T>(Func<Attested?, T> create, TimeSpan timeout) : IDisposable where T : IDisposable
+internal sealed class Rotating<T>(Func<CredentialCertificate?, T> create, TimeSpan timeout) : IDisposable where T : IDisposable
 {
     private readonly object gate = new();
     private (string? Digest, T Value)? current;
 
-    /// <summary>The value for <paramref name="attested"/>, and whether it is new beside one before it.</summary>
-    internal (T Value, bool Renewed) For(Attested? attested)
+    /// <summary>The value for <paramref name="shown"/>, and whether it is new beside one before it.</summary>
+    internal (T Value, bool Renewed) For(CredentialCertificate? shown)
     {
         lock (gate)
         {
-            if (current is { } held && held.Digest == attested?.Digest) return (held.Value, false);
+            if (current is { } held && held.Digest == shown?.Digest) return (held.Value, false);
             var renewed = current is not null;
             if (current is { } retired)
                 _ = Task.Delay(timeout + TimeSpan.FromSeconds(30)).ContinueWith(_ => retired.Value.Dispose(), TaskScheduler.Default);
-            current = (attested?.Digest, create(attested));
+            current = (shown?.Digest, create(shown));
             return (current.Value.Value, renewed);
         }
     }
