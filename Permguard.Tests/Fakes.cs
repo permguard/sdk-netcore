@@ -172,6 +172,8 @@ internal sealed class FakePermguard : IAsyncDisposable
     internal string? TokenType { get; set; }
     /// <summary>The Authority Plane the Platform Plane's document names.</summary>
     internal string DocumentAuthority { get; set; } = AuthorityIdentifier;
+    /// <summary>The address of the Authority Plane the Platform Plane's document names, when not this one's.</summary>
+    internal string? DocumentUrl { get; set; }
 
     internal static async Task<FakePermguard> StartAsync(TestPki pki, bool mtls, string? serverUri = null)
     {
@@ -228,7 +230,7 @@ internal sealed class FakePermguard : IAsyncDisposable
         org = "localhost",
         partition = "global",
         infrastructure = new { sources = new[] { new { name = "local", kind = "x509" } } },
-        authority = new { identifier = DocumentAuthority, url = Platform, issuer = Issuer },
+        authority = new { identifier = DocumentAuthority, url = DocumentUrl ?? Platform, issuer = Issuer },
         audit = new { identifier = "permguard://localhost/global/local/audit-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         inventory = new { identifier = "permguard://localhost/global/local/inventory-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         digest = "sha256:" + new string('0', 64),

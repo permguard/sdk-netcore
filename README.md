@@ -200,7 +200,9 @@ Every call also takes a `CancellationToken`.
 
 The client reads its credential, gets its token itself and renews it before it expires.
 A built-in credential asks the token for the one Data Plane the caller names, `Resource`, at the Authority Plane the Platform Plane names, read at `PlatformEndpoint` once and again every five minutes, and kept while the Platform Plane cannot be reached.
-Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, its `org` and `partition`, and the Authority Plane's `identifier`, of that org and partition, `url`, an `https://` address, and `issuer`; it ignores every other member.
+It holds the Authority Plane it read first: a later document that names another is another installation, never followed, and nothing is sent toward it; a new address or issuer of the one held applies at once.
+Before it asks a token, the SDK refuses with `usage` a `resource` outside the Authority Plane's org and partition, so no credential is ever shown to another installation.
 
 | Credential                 | Environment                                                                               | In code                                                                        |
 | -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |

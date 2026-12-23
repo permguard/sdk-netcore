@@ -795,46 +795,92 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// D-G6-5 (SDKs, Platform Plane, Version): a client checks of the Platform Plane's document what the specification
-    /// asks a client, the same in every SDK: its <c>version</c>, 1, and the Authority Plane's <c>url</c>, an
+    /// D-G6-5 and <c>req1-iam-community.md</c> SDKs: a client checks of the Platform Plane's document what the
+    /// specification asks a client, the same in every SDK: its <c>version</c>, 1, its <c>org</c> and
+    /// <c>partition</c>, and the Authority Plane's <c>identifier</c>, of that org and partition, <c>url</c>, an
     /// <c>https://</c> address, and <c>issuer</c>. Every other member is a Host's, or unknown, and is ignored: the
-    /// Platform Plane's identifier, the org and partition, the Authority Plane's identifier, the Audit and Inventory
-    /// Planes, the infrastructure's sources and the digest.
+    /// Platform Plane's identifier, the Audit and Inventory Planes, the infrastructure's sources and the digest.
     /// </summary>
     [Fact]
     public void ThePlatformDocumentIsCheckedAsTheSpecificationAsksAClient()
     {
-        const string authority = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        const string plane = "permguard://acme.com/global/eu-west-1/authority-plane";
+        const string address = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        static string Document(string version = "1", string? org = "\"acme.com\"", string? partition = "\"global\"",
+            string? identifier = "\"" + plane + "\"", string? rest = address, string extra = "")
+        {
+            var members = new List<string>();
+            if (version.Length > 0) members.Add("\"version\":" + version);
+            if (org is not null) members.Add("\"org\":" + org);
+            if (partition is not null) members.Add("\"partition\":" + partition);
+            var authority = new List<string>();
+            if (identifier is not null) authority.Add("\"identifier\":" + identifier);
+            if (rest is not null) authority.Add(rest);
+            members.Add("\"authority\":{" + string.Join(",", authority) + "}");
+            if (extra.Length > 0) members.Add(extra);
+            return "{" + string.Join(",", members) + "}";
+        }
         foreach (var read in new[]
                  {
-                     "{\"version\":1,\"authority\":{" + authority + "}}",
-                     "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/audit-plane\",\"org\":\"acme.org\"," +
-                     "\"partition\":\"not-a-partition\",\"infrastructure\":{\"sources\":[]}," +
-                     "\"authority\":{\"identifier\":\"not an identifier\"," + authority + "}," +
-                     "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"}," +
-                     "\"digest\":\"sha256:not-the-digest\",\"a-later-member\":{\"any\":[1]}}",
+                     Document(),
+                     Document(extra: "\"platform\":\"permguard://pluto.com/other/us-east-1/audit-plane\"," +
+                                     "\"infrastructure\":{\"sources\":\"none\"}," +
+                                     "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"}," +
+                                     "\"inventory\":[]," +
+                                     "\"digest\":\"sha256:not-the-digest\",\"a-later-member\":{\"any\":[1]}"),
                  })
         {
             var record = PlatformPlane.Parse(Encoding.UTF8.GetBytes(read));
             Assert.NotNull(record);
-            Assert.Equal(("https://ap.acme.com:8443/", "https://ap.acme.com:8443"),
-                (record.AuthorityUrl.ToString(), record.Issuer));
+            Assert.Equal(("acme.com", "global", plane, "https://ap.acme.com:8443/", "https://ap.acme.com:8443"),
+                (record.Org, record.Partition, record.Authority.ToString(), record.AuthorityUrl.ToString(), record.Issuer));
         }
         foreach (var refused in new[]
                  {
-                     "{\"authority\":{" + authority + "}}",
-                     "{\"version\":2,\"authority\":{" + authority + "}}",
-                     "{\"version\":\"1\",\"authority\":{" + authority + "}}",
+                     Document(version: ""),
+                     Document(version: "2"),
+                     Document(version: "\"1\""),
                      "not json", "[]",
-                     "{\"version\":1}",
-                     "{\"version\":1,\"authority\":{\"url\":\"http://ap\",\"issuer\":\"i\"}}",
-                     "{\"version\":1,\"authority\":{\"url\":\"not a url\",\"issuer\":\"i\"}}",
-                     "{\"version\":1,\"authority\":{\"url\":\"https://ap\"}}",
-                     "{\"version\":1,\"authority\":{\"url\":\"https://ap\",\"issuer\":\"\"}}",
+                     Document(org: null),
+                     Document(org: "\"\""),
+                     Document(org: "7"),
+                     Document(partition: null),
+                     Document(partition: "\"\""),
+                     "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\"}",
+                     "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\",\"authority\":\"" + plane + "\"}",
+                     Document(identifier: null),
+                     Document(identifier: "\"not an identifier\""),
+                     Document(identifier: "7"),
+                     Document(identifier: "\"permguard://acme.com/global/eu-west-1/audit-plane\""),
+                     Document(identifier: "\"permguard://acme.com/global/eu-west-1/control-plane/billing\""),
+                     Document(identifier: "\"permguard://pluto.com/global/eu-west-1/authority-plane\""),
+                     Document(identifier: "\"permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/authority-plane\""),
+                     Document(org: "\"pluto.com\""),
+                     Document(partition: "\"0198f2aa-0000-7000-8000-000000000010\""),
+                     Document(rest: "\"url\":\"http://ap.acme.com:8443\",\"issuer\":\"i\""),
+                     Document(rest: "\"url\":\"not a url\",\"issuer\":\"i\""),
+                     Document(rest: "\"url\":\"https://\",\"issuer\":\"i\""),
+                     Document(rest: "\"issuer\":\"i\""),
+                     Document(rest: "\"url\":\"https://ap.acme.com:8443\""),
+                     Document(rest: "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"\""),
                  })
         {
             Assert.Null(PlatformPlane.Parse(Encoding.UTF8.GetBytes(refused)));
         }
+    }
+
+    /// <summary>A document refused is refused <c>malformed_response</c>, class <c>unavailable</c>, and no token is asked.</summary>
+    [Fact]
+    public async Task APlatformDocumentRefusedIsMalformedAndAsksNoToken()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        fake.DocumentAuthority = "permguard://localhost/global/local/audit-plane";
+        var (certificate, key) = pki.CertificateFor("developer", [Developer]);
+        await using var client = ClientOf(fake, "https", Credential.FromFiles(certificate, key));
+        var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+        Assert.Equal((Refusal.Unavailable, Codes.MalformedResponse), (refusal.ErrorClass, refusal.Code));
+        Assert.Empty(fake.Asks);
+        Assert.Empty(fake.Calls);
     }
 
     /// <summary>A certificate with its chain in a file of its own: the intermediates follow the certificate on the wire.</summary>
@@ -947,20 +993,110 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// SDKs: the Platform Plane's document is read again every <c>platform.refresh</c>, and a document read applies at
-    /// once, whatever Authority Plane it names; one refused leaves the record held in force.
+    /// Platform Plane: its document names the Authority Plane and its issuer; a new address or issuer of the same
+    /// Authority Plane on a refresh applies at once; another Authority Plane on a refresh is another installation and
+    /// is never followed: the record held stays.
     /// </summary>
     [Fact]
-    public async Task ThePlatformDocumentReadIsFollowed()
+    public async Task ThePlatformPlaneOfAnotherInstallationIsNeverFollowed()
     {
         await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
         var platform = new PlatformPlane(fake.Platform, new TlsTrust(pki.CaFile), TimeSpan.Zero);
         var first = await platform.RecordAsync(CancellationToken.None);
-        Assert.Equal(fake.Issuer, first.Issuer);
+        Assert.Equal((FakePermguard.AuthorityIdentifier, fake.Issuer), (first.Authority.ToString(), first.Issuer));
         fake.DocumentAuthority = "permguard://localhost/global/other/authority-plane";
-        var second = await platform.RecordAsync(CancellationToken.None);
-        Assert.NotSame(first, second);
-        Assert.Equal((first.AuthorityUrl, first.Issuer), (second.AuthorityUrl, second.Issuer));
+        fake.DocumentUrl = "https://ap.other.example:8443";
+        Assert.Same(first, await platform.RecordAsync(CancellationToken.None));
+        fake.DocumentAuthority = FakePermguard.AuthorityIdentifier;
+        var moved = await platform.RecordAsync(CancellationToken.None);
+        Assert.Equal((FakePermguard.AuthorityIdentifier, "https://ap.other.example:8443/"),
+            (moved.Authority.ToString(), moved.AuthorityUrl.ToString()));
+    }
+
+    /// <summary>
+    /// <c>req1-iam-community.md</c> SDKs: a refresh that names another Authority Plane, at an address of its own, is
+    /// another installation: no token is asked there, no connection is even opened toward it, and the next token is
+    /// asked of the Authority Plane held.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshNamingAnotherAuthorityPlaneSendsNothingTowardIt()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        var other = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        other.Start();
+        var reached = 0;
+        var accepting = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    using var connection = await other.AcceptTcpClientAsync();
+                    Interlocked.Increment(ref reached);
+                }
+            }
+            catch (Exception error) when (error is ObjectDisposedException or System.Net.Sockets.SocketException)
+            {
+            }
+        });
+        try
+        {
+            var trust = new TlsTrust(pki.CaFile);
+            var platform = new PlatformPlane(fake.Platform, trust, TimeSpan.Zero);
+            var (certificate, key) = pki.CertificateFor("developer", [Developer]);
+            var endpoint = new TokenEndpoint(platform, trust, FakePermguard.Resource, TokenBinding.Certificate,
+                Credential.FromFiles(certificate, key), new Nonce());
+            Assert.NotNull(await endpoint.ExchangeCertificateAsync());
+            Assert.Single(fake.Asks);
+            fake.DocumentAuthority = "permguard://localhost/global/other/authority-plane";
+            fake.DocumentUrl = $"https://localhost:{((System.Net.IPEndPoint)other.LocalEndpoint).Port}";
+            Assert.NotNull(await endpoint.ExchangeCertificateAsync());
+            Assert.NotNull(await endpoint.ExchangeCertificateAsync());
+            Assert.Equal(3, fake.Asks.Count);
+            Assert.Equal(0, Volatile.Read(ref reached));
+        }
+        finally
+        {
+            other.Stop();
+            await accepting;
+        }
+    }
+
+    /// <summary>
+    /// <c>req1-iam-community.md</c> SDKs, Architecture (Planes work together only inside one partition): a
+    /// <c>resource</c> of another org or partition than the Authority Plane's is refused <c>usage</c> before any token
+    /// is asked, so no credential is ever shown to another installation; the Data Plane gets no call.
+    /// </summary>
+    [Fact]
+    public async Task AResourceOfAnotherPartitionIsRefusedBeforeAnyRequest()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
+        var (certificate, key) = pki.CertificateFor("developer", [Developer]);
+        foreach (var resource in new[]
+                 {
+                     "permguard://localhost/0198f2aa-0000-7000-8000-000000000010/local/data-plane/dp-01",
+                     "permguard://acme.com/global/local/data-plane/dp-01",
+                 })
+        {
+            foreach (var scheme in new[] { "https", "grpcs" })
+            {
+                await using var client = new PdpClient($"{scheme}://127.0.0.1:{fake.Data}", new ClientOptions
+                {
+                    Resource = resource,
+                    Credential = Credential.FromFiles(certificate, key),
+                    PlatformEndpoint = fake.Platform,
+                    CaFile = pki.CaFile,
+                    Timeout = TimeSpan.FromSeconds(20),
+                });
+                var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
+                Assert.Equal(("validation", Codes.Usage,
+                        $"the resource {resource} is not of the Platform Plane's partition, localhost/global: its tokens " +
+                        "would be asked of another installation"),
+                    (refusal.ErrorClass, refusal.Code, refusal.Detail));
+            }
+        }
+        Assert.Empty(fake.Asks);
+        Assert.Empty(fake.Calls);
     }
 
     /// <summary>
