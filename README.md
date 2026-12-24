@@ -217,6 +217,9 @@ These are the variables a Host and the Permguard CLI read for theirs, the same i
 `Credential.FromSpiffe()`, or a null socket, reads the Workload API's address from `SPIFFE_ENDPOINT_SOCKET`, as every SPIFFE library does: the code chose SPIFFE, the variable only says where it is.
 Neither is refused `usage`, naming both.
 A certificate, its key and its chain are read when the credential is made, so a missing or unreadable file is refused `usage` then, and again when any changes; while what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
+At the token endpoint a certificate's `client_id` is the Permguard ID its one `permguard://` URI SAN names, in canonical form, and an SVID's its SPIFFE ID.
+A certificate an external PKI names by its own names alone, DNS names or a URI of its own, carries no Permguard ID: it is sent without a `client_id`, and its Identity Source's mapping rules name it at the Authority Plane.
+A certificate naming two Permguard IDs is refused `usage` when the credential is made: a credential proves one.
 A JWT file holds one JWT of an `oidc` Identity Source, read when the credential is made, so a missing file or one that holds no JWT is refused then, and again for each token, as its issuer's agent keeps it fresh; a provider is a function of the application, `Func<CancellationToken, Task<string>>`, asked for each token.
 The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
 A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the `ProofKey` of its `cnf.jkt`, or a certificate-bound one with the `CredentialCertificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.

@@ -15,7 +15,7 @@ namespace Permguard;
 /// <remarks>
 /// | Exchange                       | Client authentication                                                       | Token                                       |
 /// | ------------------------------ | --------------------------------------------------------------------------- | ------------------------------------------- |
-/// | <see cref="ExchangeCertificateAsync"/> | <c>tls_client_auth</c> (RFC 8705): the connection shows the credential's certificate, <c>client_id</c> its one URI SAN | <c>cnf.x5t#S256</c>, or <c>cnf.jkt</c> with a DPoP proof |
+/// | <see cref="ExchangeCertificateAsync"/> | <c>tls_client_auth</c> (RFC 8705): the connection shows the credential's certificate, <c>client_id</c> its Permguard ID or SPIFFE ID when it names one | <c>cnf.x5t#S256</c>, or <c>cnf.jkt</c> with a DPoP proof |
 /// | <see cref="ExchangeAssertionAsync"/> | <c>private_key_jwt</c> (RFC 7523): the JWT as a client assertion, with a DPoP proof of the credential's proof key | <c>cnf.jkt</c> of that key |
 /// A token is given back only when it is the one asked (D-231): an access token of the scheme asked, bound to the key
 /// or the certificate asked and nothing else, for the resource, from the issuer the Platform Plane publishes; any other
@@ -57,16 +57,16 @@ public sealed class TokenEndpoint
     {
         var shown = await credential.CertificateAsync(cancellationToken).ConfigureAwait(false) ??
             throw Refusal.Usage("a certificate is exchanged for a token by showing it, and the credential has none");
-        var clientId = shown.Identifier ?? throw Refusal.Usage(
-            "the credential's certificate holds no one URI SAN, the identifier it proves: the token endpoint names it client_id");
+        // A certificate an external PKI names by its own names sends no client_id: its source's rules map it.
+        var clientId = shown.ClientId;
         var form = new List<KeyValuePair<string, string>>
         {
             new("grant_type", "client_credentials"),
             new("resource", resource),
-            new("client_id", clientId),
         };
+        if (clientId is not null) form.Add(new("client_id", clientId));
         return await ExchangeAsync(form, shown,
-            $"the certificate of {clientId}: it chains to no active Identity Source its identity admits, is outside " +
+            $"the certificate of {clientId ?? shown.Certificate.Subject}: it chains to no active Identity Source its identity admits, is outside " +
             "its dates, or is revoked", cancellationToken).ConfigureAwait(false);
     }
 

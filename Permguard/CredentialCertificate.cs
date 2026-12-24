@@ -14,8 +14,11 @@ namespace Permguard;
 /// <summary>
 /// A credential's certificate as it holds now (<c>req1-iam-community.md</c> SDKs): the certificate with its private key,
 /// the intermediates up to its Identity Source's CA after it, and what a token is bound to: <c>cnf.x5t#S256</c>, the
-/// SHA-256 of the certificate in DER, or <c>cnf.jkt</c>, its key's thumbprint. Its one URI SAN is the
-/// <c>client_id</c> at the token endpoint. Never printed: it holds a private key.
+/// SHA-256 of the certificate in DER, or <c>cnf.jkt</c>, its key's thumbprint. Its <c>client_id</c> at the token
+/// endpoint is the Permguard ID its one <c>permguard://</c> URI SAN names, or an X.509-SVID's SPIFFE ID; a certificate
+/// an external PKI names by its own names, a URI or a DNS name its Identity Source's rules map, names none and is sent
+/// without one (<c>req1-iam-community.md</c> An external PKI, 5. Exchange it for a token, step 4); one naming two
+/// Permguard IDs is refused <c>usage</c>. Never printed: it holds a private key.
 /// </summary>
 public sealed class CredentialCertificate
 {
@@ -24,13 +27,13 @@ public sealed class CredentialCertificate
     /// intermediates <paramref name="chain"/> sent after it.
     /// </summary>
     public CredentialCertificate(X509Certificate2 certificate, X509Certificate2Collection? chain = null)
-        : this(OneUriOrNone(certificate), Usable(WithKey(certificate)), chain ?? [], DigestOf(certificate, chain))
+        : this(ClientIdOf(WithKey(certificate), "the certificate"), Usable(certificate), chain ?? [], DigestOf(certificate, chain))
     {
     }
 
-    private CredentialCertificate(string? identifier, X509Certificate2 certificate, X509Certificate2Collection chain, string digest)
+    private CredentialCertificate(string? clientId, X509Certificate2 certificate, X509Certificate2Collection chain, string digest)
     {
-        Identifier = identifier;
+        ClientId = clientId;
         Certificate = certificate;
         Chain = chain;
         Digest = digest;
@@ -44,8 +47,12 @@ public sealed class CredentialCertificate
     public X509Certificate2 Certificate { get; }
     /// <summary>The certificates after it, up to its Identity Source's CA.</summary>
     public X509Certificate2Collection Chain { get; }
-    /// <summary>The identifier its one URI SAN names, the <c>client_id</c> at the token endpoint; none without exactly one.</summary>
-    internal string? Identifier { get; }
+    /// <summary>
+    /// The <c>client_id</c> at the token endpoint: the Permguard ID its one <c>permguard://</c> URI SAN names, or an
+    /// X.509-SVID's SPIFFE ID; none for a certificate an external PKI names by its own names, which its Identity
+    /// Source's rules map.
+    /// </summary>
+    internal string? ClientId { get; }
     /// <summary>What a TLS handshake shows.</summary>
     internal SslStreamCertificateContext Context { get; }
     /// <summary>The SHA-256 of the certificate in DER, base64url: what <c>cnf.x5t#S256</c> names.</summary>
@@ -72,16 +79,32 @@ public sealed class CredentialCertificate
         Convert.ToHexString(SHA256.HashData(
             certificate.RawData.Concat((chain ?? []).Cast<X509Certificate2>().SelectMany(next => next.RawData)).ToArray()));
 
-    private static string? OneUriOrNone(X509Certificate2 certificate)
+    /// <summary>
+    /// The <c>client_id</c> a certificate is asked a token with: its one <c>permguard://</c> URI SAN, the Permguard ID
+    /// it names, in canonical form; an X.509-SVID's SPIFFE ID, its one URI SAN; none for a certificate an external PKI
+    /// names by its own names, a URI or a DNS name the rules of its Identity Source map. Two Permguard IDs are refused
+    /// <c>usage</c>: a credential proves one.
+    /// </summary>
+    private static string? ClientIdOf(X509Certificate2 certificate, string source)
     {
         var uris = UriNames(certificate);
-        return uris.Count == 1 ? uris[0] : null;
+        var named = uris.Where(uri => uri.StartsWith(Permguard.Identifier.Scheme, StringComparison.Ordinal)).ToList();
+        if (named.Count > 1)
+            throw Refusal.Usage($"{source}: the certificate names {named.Count} Permguard IDs as URI SANs: a credential proves one");
+        if (named.Count == 1)
+        {
+            return Permguard.Identifier.TryParse(named[0], out _)
+                ? named[0]
+                : throw Refusal.Usage(
+                    $"{source}: the certificate's URI SAN '{Grammar.Shown(named[0])}' is no workload identifier in canonical form");
+        }
+        return uris.Count == 1 && uris[0].StartsWith("spiffe://", StringComparison.Ordinal) ? uris[0] : null;
     }
 
     /// <summary>
     /// The certificate of <paramref name="chainPem"/>, the certificate first and its intermediates after it, and
-    /// <paramref name="keyPem"/>, its unencrypted private key: exactly one URI SAN, a workload identifier, and its own
-    /// key; anything else is refused <c>usage</c>. Where the PEM comes from is the caller's.
+    /// <paramref name="keyPem"/>, its unencrypted private key: at most one Permguard ID as a URI SAN, a workload
+    /// identifier, and its own key; anything else is refused <c>usage</c>. Where the PEM comes from is the caller's.
     /// </summary>
     public static CredentialCertificate FromPem(string chainPem, string keyPem)
     {
@@ -92,7 +115,7 @@ public sealed class CredentialCertificate
 
     /// <summary>
     /// The certificate of the PEM texts of a certificate, the chain after it, and its key (PKCS#8, SEC1 or PKCS#1):
-    /// its one URI SAN an identifier in canonical form, the key the certificate's.
+    /// its Permguard ID, when it names one, an identifier in canonical form, the key the certificate's.
     /// </summary>
     internal static CredentialCertificate FromPem(string chainPem, string keyPem, string source)
     {
@@ -119,13 +142,7 @@ public sealed class CredentialCertificate
         {
             throw Refusal.Usage($"{source}: the key does not read, or is not the certificate's: {error.Message}", error);
         }
-        var identifier = OneUri(leaf, source);
-        if (!Permguard.Identifier.TryParse(identifier, out _))
-        {
-            throw Refusal.Usage(
-                $"{source}: the certificate's URI SAN '{Grammar.Shown(identifier)}' is no workload identifier in canonical form");
-        }
-        return new CredentialCertificate(identifier, Usable(leaf), Rest(certificates), digest);
+        return new CredentialCertificate(ClientIdOf(leaf, source), Usable(leaf), Rest(certificates), digest);
     }
 
     /// <summary>

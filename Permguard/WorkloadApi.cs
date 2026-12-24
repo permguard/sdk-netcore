@@ -95,7 +95,7 @@ internal sealed class WorkloadApi : ICredential
               ?? throw Refusal.Usage($"{this}: it gives no SVID of that SPIFFE ID");
         var shown = CredentialCertificate.FromSvid(Certificates(chosen.X509Svid.ToByteArray()), chosen.X509SvidKey.ToByteArray(),
             ToString());
-        return shown.Identifier == chosen.SpiffeId
+        return shown.ClientId == chosen.SpiffeId
             ? shown
             : throw Refusal.Usage($"{this}: the SVID's URI SAN is not the SPIFFE ID the Workload API names it by");
     }

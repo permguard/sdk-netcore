@@ -67,10 +67,11 @@ internal sealed class TestPki : IDisposable
     /// <paramref name="curve"/>.
     /// </summary>
     internal (string Certificate, string Key) CertificateFor(string name, string[] uris, ECCurve? curve = null,
-        bool rsa = false, DateTimeOffset? notAfter = null)
+        bool rsa = false, DateTimeOffset? notAfter = null, string[]? dns = null)
     {
         var names = new SubjectAlternativeNameBuilder();
         foreach (var uri in uris) names.AddUri(new Uri(uri));
+        foreach (var host in dns ?? []) names.AddDnsName(host);
         AsymmetricAlgorithm key = rsa ? RSA.Create(2048) : ECDsa.Create(curve ?? ECCurve.NamedCurves.nistP256);
         var certificate = Issue($"CN={name}", key, names, new OidCollection { new("1.3.6.1.5.5.7.3.2") },
             notAfter ?? DateTimeOffset.UtcNow.AddDays(30));
@@ -136,6 +137,8 @@ internal sealed class FakePermguard : IAsyncDisposable
 {
     internal const string Resource = "permguard://localhost/global/local/data-plane/dp-01";
     internal const string AuthorityIdentifier = "permguard://localhost/global/local/authority-plane";
+    /// <summary>What the lab's source maps an external PKI's certificate to, named by the PKI's own names alone.</summary>
+    internal const string Mapped = "permguard://localhost/global/local/authority-plane/tenants/application/identity/orders";
     internal const string Workload = "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing";
     private const string JwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
     private readonly WebApplication application;
@@ -267,12 +270,17 @@ internal sealed class FakePermguard : IAsyncDisposable
             return Results.Json(new { error = "invalid_dpop_proof", error_description = "a JWT's token is bound to the caller's key" }, statusCode: 400);
         if (assertion is not null && !Spent.TryAdd(assertion, true))
             return Results.Json(new { error = "invalid_client" }, statusCode: 401);
-        if (assertion is null && (certificate is null || form["client_id"].Count == 0))
+        if (assertion is null && certificate is null)
+            return Results.Json(new { error = "invalid_client" }, statusCode: 401);
+        // A client_id, when sent, is a URI SAN of the certificate; without one, an external PKI's certificate, the
+        // lab's source maps the PKI's own names to Mapped.
+        var clientId = form["client_id"].FirstOrDefault();
+        if (assertion is null && clientId is not null && !CredentialCertificate.UriNames(certificate!).Contains(clientId))
             return Results.Json(new { error = "invalid_client" }, statusCode: 401);
         var claims = new JsonObject
         {
             ["iss"] = Issuer,
-            ["sub"] = assertion is null ? form["client_id"].FirstOrDefault() : Workload,
+            ["sub"] = assertion is null ? clientId ?? Mapped : Workload,
             ["aud"] = form["resource"].FirstOrDefault(),
             ["exp"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + Lifetime,
             ["jti"] = Guid.NewGuid().ToString(),

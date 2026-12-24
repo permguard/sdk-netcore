@@ -125,6 +125,40 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
+    /// An external PKI, 5. Exchange it for a token (step 4): a certificate an external PKI names by its own names, DNS
+    /// names or a URI of its own, is read and asks its token with no `client_id`, its source's rules naming it; one with
+    /// its `permguard://` URI SAN among them sends that Permguard ID; one naming two Permguard IDs is refused when the
+    /// credential is made, from its files or given with a token.
+    /// </summary>
+    [Fact]
+    public async Task ACertificateSendsAClientIdOnlyWhenItNamesAPermguardId()
+    {
+        await using var fake = await FakePermguard.StartAsync(pki, mtls: true);
+        var cases = new (string[] Uris, string[] Dns, string? ClientId)[]
+        {
+            ([], ["orders.apps.acme.internal"], null),
+            (["https://id.acme.internal/app/orders"], [], null),
+            (["https://id.acme.internal/app/orders", Developer], ["orders.acme.com"], Developer),
+            ([Developer], [], Developer),
+        };
+        for (var index = 0; index < cases.Length; index++)
+        {
+            var (uris, dns, clientId) = cases[index];
+            var (certificate, key) = pki.CertificateFor($"external-{index}", uris, dns: dns);
+            var credential = Credential.FromFiles(certificate, key);
+            Assert.Equal(clientId, (await credential.CertificateAsync(default))!.ClientId);
+            await using var client = ClientOf(fake, "https", credential);
+            Assert.True((await client.EvaluateAsync(Ask())).Decision);
+            var ask = fake.Asks.Last();
+            Assert.Equal((clientId, X5t(certificate)), (ask.ClientId, ask.CertificateX5t));
+            Assert.Equal(index + 1, fake.Asks.Count);
+        }
+        var (two, twoKey) = pki.CertificateFor("two-given", [Developer, "permguard://localhost/global/local/application/orders"]);
+        using var withKey = X509Certificate2.CreateFromPemFile(two, twoKey);
+        Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(() => new CredentialCertificate(withKey)).Detail);
+    }
+
+    /// <summary>
     /// A certificate toward an mTLS listener: the token is bound to the certificate (`cnf.x5t#S256`), asked without a
     /// proof, and sent as `Bearer` on a connection that shows that certificate.
     /// </summary>
@@ -703,16 +737,22 @@ public sealed class CredentialTests : IDisposable
     }
 
     /// <summary>
-    /// The key is the identity: a credential's certificate holds exactly one URI SAN, a workload identifier in canonical
-    /// form, and the key of its certificate; a private key others may read is refused.
+    /// The key is the identity: a credential's certificate names at most one Permguard ID as a URI SAN, a workload
+    /// identifier in canonical form, and holds the key of its certificate; a private key others may read is refused.
     /// </summary>
     [Fact]
-    public void CredentialFilesAreCheckedBeforeAnythingIsSent()
+    public async Task CredentialFilesAreCheckedBeforeAnythingIsSent()
     {
         var (two, twoKey) = pki.CertificateFor("two", [Developer, "permguard://localhost/global/local/application/orders"]);
-        Assert.Contains("2 URI SANs", Assert.Throws<Refusal>(() => Credential.FromFiles(two, twoKey)).Detail);
+        Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(() => Credential.FromFiles(two, twoKey)).Detail);
+        Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(
+            () => CredentialCertificate.FromPem(File.ReadAllText(two), File.ReadAllText(twoKey))).Detail);
+        var (malformed, malformedKey) = pki.CertificateFor("malformed", ["permguard://localhost/global/local/Not-Canonical"]);
+        Assert.Contains("canonical form", Assert.Throws<Refusal>(() => Credential.FromFiles(malformed, malformedKey)).Detail);
+        // An SVID written to files names its SPIFFE ID, its client_id, as the Workload API's.
         var (spiffe, spiffeKey) = pki.CertificateFor("spiffe", ["spiffe://localhost/ns/x/sa/y"]);
-        Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromFiles(spiffe, spiffeKey)).Code);
+        var svid = await Credential.FromFiles(spiffe, spiffeKey).CertificateAsync(default);
+        Assert.Equal("spiffe://localhost/ns/x/sa/y", svid!.ClientId);
         var (mine, _) = pki.CertificateFor("mine", [Developer]);
         var (_, theirs) = pki.CertificateFor("theirs", [Developer]);
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => Credential.FromFiles(mine, theirs)).Code);

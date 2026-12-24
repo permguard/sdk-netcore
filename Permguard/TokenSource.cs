@@ -70,7 +70,7 @@ internal sealed class TokenSource
                 if (shown is not null && shown.NotAfter <= now)
                 {
                     throw Refusal.Usage(
-                        $"the certificate of {shown.Identifier ?? shown.Certificate.Subject} expired at {Refusal.Utc(shown.NotAfter)}: " +
+                        $"the certificate of {shown.ClientId ?? shown.Certificate.Subject} expired at {Refusal.Utc(shown.NotAfter)}: " +
                         "no new token is asked with it; renew the certificate");
                 }
                 var endpoint = new TokenEndpoint(platform, trust, resource, binding, credential, nonce);
