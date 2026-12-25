@@ -91,12 +91,12 @@ public sealed class DataPlaneE2ETests
                 () => client.EvaluateAsync(Ask("alice") with { Ledger = "nope" }));
             Assert.Equal(Codes.LedgerNotServed, unknown.Code);
 
-            // The tenant beside the zone: `application`, the zone's own, decides as when left out; another tenant
+            // The tenant beside the zone: `platform`, the zone's own, decides as when left out; another tenant
             // holds no such zone, and this plane does not serve it.
-            Assert.True((await client.EvaluateAsync(Ask("alice") with { Tenant = "application" })).Decision,
+            Assert.True((await client.EvaluateAsync(Ask("alice") with { Tenant = "platform" })).Decision,
                 $"{scheme}: alice reads, the tenant named");
             var elsewhere = await Assert.ThrowsAsync<Refusal>(
-                () => client.EvaluateAsync(Ask("alice") with { Tenant = "0198f2aa-0000-7000-8000-000000000077" }));
+                () => client.EvaluateAsync(Ask("alice") with { Tenant = "1048293746102977" }));
             Assert.Equal(Codes.LedgerNotServed, elsewhere.Code);
 
             // A signed response is addressed to an authenticated caller, and this one presents no token, so the
@@ -119,7 +119,7 @@ public sealed class DataPlaneE2ETests
     /// <summary>
     /// With a credential, the token got at the Authority Plane the Platform Plane names, for the Data Plane named, and
     /// proved on the wire: a certificate on a TLS listener takes a DPoP token, on an mTLS listener a certificate-bound
-    /// one, a person's (the development developer's) and a workload's, <c>…/tenants/application/workload/sdk</c>, whose
+    /// one, a person's (the development developer's) and a workload's, <c>…/platform/identity-pool/default/workload/sdk</c>, whose
     /// identity admits the development CA's Identity Source and holds <c>evaluator</c> on every Data Plane. Each caller
     /// is authenticated: its signed response is answered. A credential without a certificate, a JWT, never reaches an
     /// mTLS listener, and no JWT is read.

@@ -91,7 +91,7 @@ public enum SelectorForm
     Under,
     /// <summary>A tenant's native resources on a Control or Data Plane: <c>…/tenant/{tenant}/profile/native/*</c>.</summary>
     Native,
-    /// <summary>Every tenant of a Plane but <c>administration</c>: <c>plane/{plane}/tenant/*</c>.</summary>
+    /// <summary>Every tenant of a Plane, <c>platform</c> included: <c>plane/{plane}/tenant/*</c>.</summary>
     EveryTenant,
 }
 
@@ -144,7 +144,7 @@ public sealed class Selector
     /// <summary>Every native resource of <paramref name="tenant"/> on a Control or Data Plane.</summary>
     public static Selector Native(string plane, string tenant) => Parse($"plane/{plane}/tenant/{tenant}/profile/native/*");
 
-    /// <summary>Every tenant of <paramref name="plane"/> but <c>administration</c>.</summary>
+    /// <summary>Every tenant of <paramref name="plane"/>, <c>platform</c> included.</summary>
     public static Selector EveryTenant(string plane) => Parse($"plane/{plane}/tenant/*");
 
     private static Selector? Parsed(string text)
@@ -176,7 +176,7 @@ public sealed class Selector
             SelectorForm.Exactly => at is ["authority"] ? AtOrAbove(at, parts) : at.SequenceEqual(parts),
             SelectorForm.Under => AtOrAbove(at, parts),
             SelectorForm.Native => parts.Count >= 3 && parts.Take(2).SequenceEqual(at),
-            _ => !resource.IsHost && parts[0] == at[0] && parts.Count >= 2 && parts[1] != "administration",
+            _ => !resource.IsHost && parts[0] == at[0] && parts.Count >= 2,
         };
     }
 

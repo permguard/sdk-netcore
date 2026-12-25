@@ -133,8 +133,8 @@ internal sealed class PlatformPlane
                 !root.TryGetProperty("authority", out var authority) || authority.ValueKind != JsonValueKind.Object ||
                 !authority.TryGetProperty("identifier", out var identifier) ||
                 identifier.ValueKind != JsonValueKind.String ||
-                !Identifier.TryParse(identifier.GetString(), out var plane) || plane.Kind != "authority-plane" ||
-                plane.Name is not null || plane.Org != org || plane.Partition != partition ||
+                !Identifier.TryParse(identifier.GetString(), out var plane) || plane.Kind != Kind.AuthorityPlane ||
+                plane.Org != org || plane.Partition != partition ||
                 !authority.TryGetProperty("url", out var address) || address.ValueKind != JsonValueKind.String ||
                 !Uri.TryCreate(address.GetString(), UriKind.Absolute, out var url) ||
                 url.Scheme != Uri.UriSchemeHttps || url.Host.Length == 0 ||

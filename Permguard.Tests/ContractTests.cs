@@ -9,9 +9,9 @@ namespace Permguard.Tests;
 
 /// <summary>
 /// The SDK against Permguard's shared contract, the copies under <c>contracts/</c> that
-/// <c>scripts/check-contract.sh</c> proves to be those of the Permguard commit PERMGUARD_CONTRACT pins: the
-/// identifiers, prefixes and references of <c>identifiers.json</c>, the resources and selectors of
-/// <c>selectors.json</c>, and the stable codes of <c>codes.json</c>.
+/// <c>scripts/check-contract.sh</c> proves to be those of the Permguard commit PERMGUARD_CONTRACT pins: the names,
+/// identifiers, prefixes, references, SPIFFE IDs and constructions of <c>identifiers.json</c>, each refusal with its
+/// reason, the resources and selectors of <c>selectors.json</c>, and the stable codes of <c>codes.json</c>.
 /// </summary>
 public sealed class ContractTests
 {
@@ -27,14 +27,49 @@ public sealed class ContractTests
     private static IEnumerable<JsonElement> Items(JsonElement vectors, string section, string outcome) =>
         vectors.GetProperty(section).GetProperty(outcome).EnumerateArray();
 
-    [Fact]
-    public void EveryKindHasItsNamingAndPort()
+    /// <summary>Every refused text of <paramref name="section"/> is refused <c>invalid_argument</c> for the reason its vector names.</summary>
+    private static void RefusedForTheirReason(JsonElement vectors, string section, Func<string, object> parse)
     {
-        var kinds = Contract("vectors/identifiers.json").GetProperty("kinds").EnumerateArray()
+        var refused = Items(vectors, section, "refused").ToList();
+        Assert.NotEmpty(refused);
+        foreach (var item in refused)
+        {
+            var text = item.GetProperty("text").GetString()!;
+            var refusal = Assert.Throws<Refusal>(() => parse(text));
+            Assert.Equal(("validation", item.GetProperty("code").GetString()), (refusal.ErrorClass, refusal.Code));
+            Assert.Equal((text, item.GetProperty("reason").GetString()), (text, refusal.IdentifierReason?.Token));
+        }
+    }
+
+    private static IEnumerable<string?> Strings(JsonElement list) => list.EnumerateArray().Select(item => item.GetString());
+
+    [Fact]
+    public void EveryKindAndObjectKindIsTheVectorsOwn()
+    {
+        var vectors = Contract("vectors/identifiers.json");
+        var kinds = vectors.GetProperty("kinds").EnumerateArray()
             .Select(kind => (kind.GetProperty("kind").GetString(), kind.GetProperty("naming").GetString(),
-                kind.GetProperty("port").ValueKind == JsonValueKind.Null ? (int?)null : kind.GetProperty("port").GetInt32()));
-        Assert.Equal(kinds, Identifier.Kinds.Select(kind => ((string?)kind.Name, (string?)kind.Naming.ToString().ToLowerInvariant(), kind.Port)));
-        Assert.Equal(Identifier.MaxBytes, Contract("vectors/identifiers.json").GetProperty("max_bytes").GetInt32());
+                kind.GetProperty("port").ValueKind == JsonValueKind.Null ? (int?)null : kind.GetProperty("port").GetInt32(),
+                kind.GetProperty("platform_only").GetBoolean()));
+        Assert.Equal(kinds, Kind.All.Select(kind =>
+            ((string?)kind.Text, (string?)kind.Naming.ToString().ToLowerInvariant(), kind.Port, kind.PlatformOnly)));
+        Assert.Equal(Strings(vectors.GetProperty("object_kinds")), ObjectKind.All.Select(kind => kind.Text));
+        Assert.Equal(Strings(vectors.GetProperty("community_object_kinds")),
+            ObjectKind.All.Where(kind => kind.ServedByCommunity).Select(kind => kind.Text));
+        Assert.Equal(Identifier.MaxBytes, vectors.GetProperty("max_bytes").GetInt32());
+    }
+
+    [Fact]
+    public void NamesReadInTheirFormAndWriteBackUnchanged()
+    {
+        var vectors = Contract("vectors/identifiers.json");
+        foreach (var item in Items(vectors, "names", "accepted"))
+        {
+            var text = item.GetProperty("text").GetString()!;
+            var name = Name.Parse(text);
+            Assert.Equal((text, item.GetProperty("uuid").GetBoolean()), (name.ToString(), name.IsUuid));
+        }
+        RefusedForTheirReason(vectors, "names", Name.Parse);
     }
 
     [Fact]
@@ -46,20 +81,26 @@ public sealed class ContractTests
             var text = item.GetProperty("text").GetString()!;
             var identifier = Identifier.Parse(text);
             Assert.Equal(
-                (Text(item, "org"), Text(item, "partition"), Text(item, "region"), Text(item, "kind"), Text(item, "tenant"),
-                    Text(item, "principal"), Text(item, "name")),
-                (identifier.Org, identifier.Partition, identifier.Region, identifier.Kind, identifier.Tenant,
-                    identifier.Principal, identifier.Name));
+                (text, Text(item, "org"), Text(item, "partition"), Text(item, "region"), Text(item, "tenant"),
+                    Text(item, "kind"), Text(item, "name"), Text(item, "pool"), Text(item, "object_kind"),
+                    Text(item, "object_id"), Text(item, "parent")),
+                (text, identifier.Org, identifier.Partition, identifier.Region, identifier.Tenant.ToString(),
+                    identifier.Kind.ToString(), identifier.Name?.ToString(), identifier.Pool?.ToString(),
+                    identifier.ObjectKind?.ToString(), identifier.ObjectId?.ToString(), identifier.Parent?.ToString()));
             Assert.Equal(text, identifier.ToString());
+            Assert.Equal(identifier, Identifier.Parse(text));
+            // The SPIFFE ID, both ways.
+            Assert.Equal(Text(item, "spiffe"), identifier.ToSpiffe());
+            Assert.Equal(identifier, Identifier.FromSpiffe(Text(item, "spiffe")!));
             Assert.False(IdentifierPrefix.TryParse(text, out _), text);
             Assert.False(Reference.TryParse(text, out _), text);
         }
-        foreach (var item in Items(vectors, "identifiers", "refused"))
-        {
-            var refusal = Assert.Throws<Refusal>(() => Identifier.Parse(item.GetProperty("text").GetString()!));
-            Assert.Equal(("validation", item.GetProperty("code").GetString()), (refusal.ErrorClass, refusal.Code));
-        }
+        RefusedForTheirReason(vectors, "identifiers", Identifier.Parse);
     }
+
+    [Fact]
+    public void SpiffeIdsOfNoPermguardIdAreRefusedForTheirReason() =>
+        RefusedForTheirReason(Contract("vectors/identifiers.json"), "spiffe", Identifier.FromSpiffe);
 
     [Fact]
     public void PrefixesCoverSegmentBySegment()
@@ -70,7 +111,7 @@ public sealed class ContractTests
             var text = item.GetProperty("text").GetString()!;
             var prefix = IdentifierPrefix.Parse(text);
             Assert.Equal((Text(item, "org"), Text(item, "partition")), (prefix.Org, prefix.Partition));
-            Assert.Equal(item.GetProperty("segments").EnumerateArray().Select(segment => segment.GetString()), prefix.Segments);
+            Assert.Equal(Strings(item.GetProperty("segments")), prefix.Segments);
             Assert.Equal(text, prefix.ToString());
             foreach (var covered in item.GetProperty("covers").EnumerateArray())
                 Assert.True(prefix.Covers(Identifier.Parse(covered.GetString()!)), $"{text} covers {covered}");
@@ -79,11 +120,7 @@ public sealed class ContractTests
             Assert.False(Identifier.TryParse(text, out _), text);
             Assert.False(Reference.TryParse(text, out _), text);
         }
-        foreach (var item in Items(vectors, "prefixes", "refused"))
-        {
-            var refusal = Assert.Throws<Refusal>(() => IdentifierPrefix.Parse(item.GetProperty("text").GetString()!));
-            Assert.Equal(item.GetProperty("code").GetString(), refusal.Code);
-        }
+        RefusedForTheirReason(vectors, "prefixes", IdentifierPrefix.Parse);
     }
 
     /// <summary>SEC-048: a reference reads and writes the native profile only; another, `profile/*` or none is refused.</summary>
@@ -97,22 +134,62 @@ public sealed class ContractTests
             var reference = Reference.Parse(text);
             Assert.Equal(
                 (Text(item, "identifier"), Text(item, "tenant"), Text(item, "zone"), Text(item, "ledger"), Text(item, "ref")),
-                (reference.Plane.ToString(), reference.Tenant, reference.Zone, reference.Ledger, reference.Ref));
+                (reference.Plane.ToString(), reference.Tenant.ToString(), reference.Zone, reference.Ledger, reference.Ref));
             Assert.Equal(text, reference.ToString());
             Assert.Equal(text, Reference.Of(reference.Plane, reference.Tenant, reference.Zone, reference.Ledger, reference.Ref).ToString());
             Assert.False(Identifier.TryParse(text, out _), text);
             Assert.False(IdentifierPrefix.TryParse(text, out _), text);
         }
-        foreach (var item in Items(vectors, "references", "refused"))
-        {
-            var refusal = Assert.Throws<Refusal>(() => Reference.Parse(item.GetProperty("text").GetString()!));
-            Assert.Equal(item.GetProperty("code").GetString(), refusal.Code);
-        }
-        var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/control-plane/billing");
+        RefusedForTheirReason(vectors, "references", Reference.Parse);
+        var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/platform/control-plane/billing");
         Assert.Equal(
-            "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main",
-            Reference.Of(billing, "application", "delivery", "release-pipeline", "main").ToString());
-        Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => Reference.Of(billing, "application", null, "orphan")).Code);
+            "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main",
+            Reference.Of(billing, Tenant.Platform, "delivery", "release-pipeline", "main").ToString());
+        Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, null, "orphan")).Code);
+    }
+
+    /// <summary>What a constructor makes of its parts is what the parser reads, and it refuses what the parser refuses.</summary>
+    [Fact]
+    public void ConstructorsMakeWhatTheParserReads()
+    {
+        var construction = Contract("vectors/identifiers.json").GetProperty("construction");
+        var at = construction.GetProperty("scope");
+        var scope = new Scope(Text(at, "org")!, Text(at, "partition")!, Text(at, "region")!);
+        var accepted = Items(construction.GetProperty("accepted"));
+        Assert.NotEmpty(accepted);
+        foreach (var item in accepted)
+        {
+            var made = Construct(scope, item);
+            Assert.Equal(Text(item, "text"), made.ToString());
+            Assert.Equal(Identifier.Parse(Text(item, "text")!), made);
+        }
+        var refused = Items(construction.GetProperty("refused"));
+        Assert.NotEmpty(refused);
+        foreach (var item in refused)
+        {
+            var refusal = Assert.Throws<Refusal>(() => Construct(scope, item));
+            Assert.Equal((item.ToString(), Text(item, "code"), Text(item, "reason")),
+                (item.ToString(), refusal.Code, refusal.IdentifierReason?.Token));
+        }
+    }
+
+    private static List<JsonElement> Items(JsonElement list) => list.EnumerateArray().ToList();
+
+    /// <summary>What the constructor a construction vector names makes of its parts, each read by its own parser.</summary>
+    private static Identifier Construct(Scope scope, JsonElement item)
+    {
+        var tenant = Tenant.Parse(item.TryGetProperty("tenant", out var named) ? named.GetString()! : "platform");
+        Kind KindOf() => Kind.All.Single(kind => kind.Text == Text(item, "kind"));
+        Name NameOf(string field) => Name.Parse(Text(item, field)!);
+        return Text(item, "constructor") switch
+        {
+            "singleton" => Identifier.Singleton(scope, KindOf()),
+            "instance" => Identifier.Instance(scope, tenant, KindOf(), NameOf("name")),
+            "identity_pool" => Identifier.IdentityPool(scope, tenant, NameOf("pool")),
+            "pool_object" => Identifier.PoolObject(scope, tenant, NameOf("pool"),
+                ObjectKind.All.Single(kind => kind.Text == Text(item, "object_kind")), NameOf("id")),
+            var other => throw new InvalidOperationException($"{other} is no constructor"),
+        };
     }
 
     /// <summary>SEC-048: a resource names a zone and a ledger only under `profile/native`, never read as native otherwise.</summary>
@@ -134,9 +211,9 @@ public sealed class ContractTests
             var refusal = Assert.Throws<Refusal>(() => PlaneResource.Parse(item.GetProperty("text").GetString()!));
             Assert.Equal(item.GetProperty("code").GetString(), refusal.Code);
         }
-        Assert.Equal("plane/data/tenant/application/profile/native/zone/z1/ledger/l1",
-            PlaneResource.OfLedger("data", "application", "z1", "l1").ToString());
-        Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => PlaneResource.OfZone("audit", "application", "z1")).Code);
+        Assert.Equal("plane/data/tenant/platform/profile/native/zone/z1/ledger/l1",
+            PlaneResource.OfLedger("data", "platform", "z1", "l1").ToString());
+        Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => PlaneResource.OfZone("audit", "platform", "z1")).Code);
     }
 
     /// <summary>
@@ -165,8 +242,8 @@ public sealed class ContractTests
             var refusal = Assert.Throws<Refusal>(() => Selector.Parse(item.GetProperty("text").GetString()!));
             Assert.Equal(("validation", item.GetProperty("code").GetString()), (refusal.ErrorClass, refusal.Code));
         }
-        Assert.Equal("plane/data/tenant/application/profile/native/*", Selector.Native("data", "application").ToString());
-        Assert.Equal(Codes.InvalidSelector, Assert.Throws<Refusal>(() => Selector.Native("audit", "application")).Code);
+        Assert.Equal("plane/data/tenant/platform/profile/native/*", Selector.Native("data", "platform").ToString());
+        Assert.Equal(Codes.InvalidSelector, Assert.Throws<Refusal>(() => Selector.Native("audit", "platform")).Code);
     }
 
     private static string Form(SelectorForm form) => form switch

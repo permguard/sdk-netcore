@@ -53,8 +53,8 @@ public sealed class ClientTests
         Assert.Contains($"\"tenant\":\"{Elsewhere}\"", handler.EvaluationJson);
     }
 
-    /// <summary>A tenant other than <c>application</c>, which the test planes hold nothing of.</summary>
-    private const string Elsewhere = "0198f2aa-0000-7000-8000-000000000077";
+    /// <summary>A tenant other than <c>platform</c>, an Account ID, which the test planes hold nothing of.</summary>
+    private const string Elsewhere = "1048293746102977";
 
     [Fact]
     public async Task GrpcSendsTheTenantBesideTheZone()

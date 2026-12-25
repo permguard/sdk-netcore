@@ -7,121 +7,268 @@ using System.Text.RegularExpressions;
 
 namespace Permguard;
 
-/// <summary>Whether the identifiers of a kind take a name.</summary>
-public enum KindNaming
-{
-    /// <summary>Always: a Control or Data Plane, a Host, an application.</summary>
-    Always,
-    /// <summary>Never: the Planes one per partition.</summary>
-    Never,
-    /// <summary>Only a successor: an Audit or Inventory Plane that replaces the one before it.</summary>
-    Successor,
-}
-
-/// <summary>A workload kind: the fourth segment of every identifier, its naming, and the port it owns.</summary>
-public sealed record WorkloadKind(string Name, KindNaming Naming, int? Port);
-
 /// <summary>
-/// A workload identifier in its canonical form, <c>permguard://{org}/{partition}/{region}/{kind}[/{name}]</c>, a
-/// principal's under <c>authority-plane/tenants/{tenant}/{principal}/{name}</c>, or a tenant's application under
-/// <c>application/tenants/{tenant}/{name}</c>. One spelling: any other is refused, never normalised
-/// (<c>invalid_argument</c>). The parser is the one the specification's shared vectors
-/// (<c>contracts/vectors/identifiers.json</c>) check, as every SDK's is.
+/// A Permguard ID in its one canonical form: a Plane, a Host, an identity pool, or an object of a pool.
+/// <code>
+/// permguard://{org}/{partition}/{region}/{tenant}/{kind}                                  a singleton
+/// permguard://{org}/{partition}/{region}/{tenant}/{kind}/{name}                           an instance
+/// permguard://{org}/{partition}/{region}/{tenant}/identity-pool/{pool}/{object-kind}/{id} a pool's object
+/// </code>
+/// The tenant is always the fourth segment, <c>platform</c> or an Account ID, and the kind the fifth. Any other
+/// spelling is refused, never normalised: <c>invalid_argument</c>, with its <see cref="Refusal.IdentifierReason"/>. The
+/// constructors check what the parser checks, so every <see cref="Identifier"/> is valid. The parser is the one the
+/// shared vectors (<c>contracts/vectors/identifiers.json</c>) check, as every SDK's is.
 /// </summary>
 public sealed class Identifier : IEquatable<Identifier>
 {
-    /// <summary>The scheme of every identifier, prefix and reference.</summary>
+    /// <summary>The scheme of every Permguard ID, prefix and reference.</summary>
     public const string Scheme = "permguard://";
-    /// <summary>The bound of an identifier, a prefix and a reference, as a SPIFFE ID's.</summary>
+    /// <summary>The scheme of the SPIFFE ID a Permguard ID maps to.</summary>
+    public const string SpiffeScheme = "spiffe://";
+    /// <summary>The longest identifier, prefix or reference, in bytes, as a SPIFFE ID.</summary>
     public const int MaxBytes = 2048;
 
-    /// <summary>The kinds, in the specification's order.</summary>
-    public static IReadOnlyList<WorkloadKind> Kinds { get; } =
-    [
-        new("platform-plane", KindNaming.Never, 11443),
-        new("authority-plane", KindNaming.Never, 8443),
-        new("audit-plane", KindNaming.Successor, 9443),
-        new("inventory-plane", KindNaming.Successor, 10443),
-        new("control-plane", KindNaming.Always, 6443),
-        new("data-plane", KindNaming.Always, 7443),
-        new("host", KindNaming.Always, null),
-        new("application", KindNaming.Always, null),
-        new("tenant-plane", KindNaming.Never, null),
-        // An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
-        new("infrastructure-host", KindNaming.Always, null),
-    ];
+    private readonly string text;
 
-    private Identifier(string org, string partition, string region, string kind, string? tenant, string? principal,
-        string? name)
+    private Identifier(Scope scope, Tenant tenant, Kind kind, Name? name, ObjectKind? objectKind, Name? objectId)
     {
-        Org = org;
-        Partition = partition;
-        Region = region;
-        Kind = kind;
+        Scope = scope;
         Tenant = tenant;
-        Principal = principal;
+        Kind = kind;
         Name = name;
+        ObjectKind = objectKind;
+        ObjectId = objectId;
+        text = Canonical(scope, tenant, kind, name, objectKind, objectId);
     }
 
+    /// <summary><c>{org}/{partition}/{region}</c>: where the resource was created.</summary>
+    public Scope Scope { get; }
     /// <summary>The trust domain.</summary>
-    public string Org { get; }
+    public string Org => Scope.Org;
     /// <summary><c>global</c>, or the UUID of a dedicated partition.</summary>
-    public string Partition { get; }
-    /// <summary>Where the workload was created.</summary>
-    public string Region { get; }
-    /// <summary>What the workload is: one of <see cref="Kinds"/>.</summary>
-    public string Kind { get; }
-    /// <summary>The tenant of a principal or of a tenant's application; none for any other workload.</summary>
-    public string? Tenant { get; }
-    /// <summary><c>identity</c> or <c>workload</c>, for a principal only.</summary>
-    public string? Principal { get; }
-    /// <summary>The name; none for the kinds one per partition.</summary>
-    public string? Name { get; }
+    public string Partition => Scope.Partition;
+    /// <summary>Where the resource was created.</summary>
+    public string Region => Scope.Region;
+    /// <summary>Who the resource is of: always present, the fourth segment.</summary>
+    public Tenant Tenant { get; }
+    /// <summary>What the resource is: the fifth segment.</summary>
+    public Kind Kind { get; }
+    /// <summary>The sixth segment: an instance's name, or the pool of an <c>identity-pool</c>; none for a singleton.</summary>
+    public Name? Name { get; }
+    /// <summary>The pool, only under <c>identity-pool</c>.</summary>
+    public Name? Pool => Kind == Kind.IdentityPool ? Name : null;
+    /// <summary>The object kind, only below <c>identity-pool/{pool}</c>.</summary>
+    public ObjectKind? ObjectKind { get; }
+    /// <summary>The object's id, only below <c>identity-pool/{pool}</c>.</summary>
+    public Name? ObjectId { get; }
+    /// <summary>The identifier this one lies below: a pool object's pool; none for any other.</summary>
+    public Identifier? Parent => ObjectKind is null ? null : new Identifier(Scope, Tenant, Kind, Name, null, null);
 
     /// <summary>The identifier <paramref name="text"/> names, or a refusal <c>validation</c>/<c>invalid_argument</c>.</summary>
-    public static Identifier Parse(string text) =>
-        Grammar.ParseIdentifier(text) ?? throw Grammar.Refused(text, "a workload identifier",
-            "permguard://{org}/{partition}/{region}/{kind}[/{name}]");
+    public static Identifier Parse(string text)
+    {
+        try
+        {
+            var (org, path) = Grammar.Split(text, Scheme, IdentifierReason.Scheme);
+            Grammar.Check(path is not null, IdentifierReason.Shape);
+            Grammar.Check(!path!.EndsWith('/'), IdentifierReason.TrailingSlash);
+            return Of(org, Grammar.Segments(path));
+        }
+        catch (Grammar.Invalid invalid)
+        {
+            throw Grammar.Refused("an identifier", text, invalid.Reason);
+        }
+    }
 
     /// <summary>Whether <paramref name="text"/> is an identifier in canonical form.</summary>
     public static bool TryParse([NotNullWhen(true)] string? text, [NotNullWhen(true)] out Identifier? identifier)
     {
-        identifier = text is null ? null : Grammar.ParseIdentifier(text);
-        return identifier is not null;
-    }
-
-    internal static Identifier Of(string org, string partition, string region, string kind, string? tenant,
-        string? principal, string? name) => new(org, partition, region, kind, tenant, principal, name);
-
-    /// <summary>The segments after the partition, as a prefix compares them.</summary>
-    internal IReadOnlyList<string> Path
-    {
-        get
+        identifier = null;
+        if (text is null) return false;
+        try
         {
-            var path = new List<string> { Region, Kind };
-            if (Tenant is not null) path.AddRange(["tenants", Tenant]);
-            if (Principal is not null) path.Add(Principal);
-            if (Name is not null) path.Add(Name);
-            return path;
+            identifier = Parse(text);
+            return true;
+        }
+        catch (Refusal)
+        {
+            return false;
         }
     }
 
-    /// <summary>The canonical text.</summary>
-    public override string ToString() => $"{Scheme}{Org}/{Partition}/{string.Join('/', Path)}";
+    /// <summary>
+    /// The Permguard ID a SPIFFE ID maps to: <c>spiffe://{org}/{partition}/{region}/{tenant}/…</c>, the Permguard ID's
+    /// path under the trust domain <c>{org}</c>. Any other SPIFFE ID is refused: it maps to a Permguard ID only through
+    /// an Identity Source's rules.
+    /// </summary>
+    public static Identifier FromSpiffe(string text)
+    {
+        const string noun = "the SPIFFE ID of a Permguard ID";
+        if (Grammar.Bytes(text) > MaxBytes) throw Grammar.Refused(noun, text, IdentifierReason.TooLong);
+        if (!text.StartsWith(SpiffeScheme, StringComparison.Ordinal))
+            throw Grammar.Refused(noun, text, IdentifierReason.SpiffeScheme);
+        try
+        {
+            return Parse(Scheme + text[SpiffeScheme.Length..]);
+        }
+        catch (Refusal refusal)
+        {
+            throw Grammar.Refused(noun, text, refusal.IdentifierReason!);
+        }
+    }
 
-    public bool Equals(Identifier? other) => other is not null && ToString() == other.ToString();
+    /// <summary>The SPIFFE ID of this Permguard ID: its path under the trust domain <c>{org}</c>.</summary>
+    public string ToSpiffe() => SpiffeScheme + text[Scheme.Length..];
+
+    /// <summary>A singleton of <paramref name="scope"/>, the tenant <c>platform</c>'s: the Platform, Authority or Tenant Plane.</summary>
+    public static Identifier Singleton(Scope scope, Kind kind) => Assemble(scope, Tenant.Platform, kind, null, null, null);
+
+    /// <summary>
+    /// An instance of <paramref name="tenant"/>, named <paramref name="name"/>: a Control, Data, Audit or Inventory
+    /// Plane, a Host or an identity pool. Refused for a singleton, for a kind only <c>platform</c> has under an Account
+    /// ID, and for a Host's name that is not a UUID v7.
+    /// </summary>
+    public static Identifier Instance(Scope scope, Tenant tenant, Kind kind, Name name) =>
+        Assemble(scope, tenant, kind, name, null, null);
+
+    /// <summary>The identity pool <paramref name="pool"/> of <paramref name="tenant"/>: every tenant has pools.</summary>
+    public static Identifier IdentityPool(Scope scope, Tenant tenant, Name pool) =>
+        Assemble(scope, tenant, Kind.IdentityPool, pool, null, null);
+
+    /// <summary>The object <paramref name="id"/> of kind <paramref name="objectKind"/> in the pool <paramref name="pool"/> of <paramref name="tenant"/>.</summary>
+    public static Identifier PoolObject(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind, Name id) =>
+        Assemble(scope, tenant, Kind.IdentityPool, pool, objectKind, id);
+
+    /// <summary>The canonical text.</summary>
+    public override string ToString() => text;
+
+    public bool Equals(Identifier? other) => other is not null && other.text == text;
     public override bool Equals(object? obj) => Equals(obj as Identifier);
-    public override int GetHashCode() => ToString().GetHashCode(StringComparison.Ordinal);
+    public override int GetHashCode() => text.GetHashCode(StringComparison.Ordinal);
+
+    /// <summary>The identifier of <paramref name="org"/> whose segments after it are <paramref name="segments"/>, or <see cref="Grammar.Invalid"/>.</summary>
+    internal static Identifier Of(string org, string[] segments)
+    {
+        Grammar.Check(segments.Length >= 3, IdentifierReason.Shape);
+        Grammar.Check(Grammar.IsPartition(segments[0]), IdentifierReason.Partition);
+        Grammar.Check(Grammar.IsSegment(segments[1]), IdentifierReason.Segment);
+        var tenant = Grammar.TenantSegment(segments[2]);
+        Grammar.Check(segments.Length >= 4, IdentifierReason.Shape);
+        var kind = Grammar.KindOf(segments[3], tenant);
+        var tail = segments[4..];
+        Name? name = null;
+        ObjectKind? objectKind = null;
+        Name? objectId = null;
+        if (kind == Kind.IdentityPool)
+        {
+            switch (tail.Length)
+            {
+                case 0:
+                    throw new Grammar.Invalid(IdentifierReason.PoolRequired);
+                case 1:
+                    name = Permguard.Name.Read(tail[0]);
+                    break;
+                case 2:
+                    throw new Grammar.Invalid(Permguard.ObjectKind.Of(tail[1]) is not null
+                        ? IdentifierReason.ObjectIdRequired
+                        : IdentifierReason.ObjectKind);
+                case 3:
+                    name = Permguard.Name.Read(tail[0]);
+                    objectKind = Permguard.ObjectKind.Of(tail[1]) ?? throw new Grammar.Invalid(IdentifierReason.ObjectKind);
+                    objectId = Permguard.Name.Read(tail[2]);
+                    break;
+                default:
+                    throw new Grammar.Invalid(IdentifierReason.Shape);
+            }
+        }
+        else if (tail.Length == 0)
+        {
+            Grammar.Check(kind.Naming == KindNaming.Never, IdentifierReason.NameRequired);
+        }
+        else
+        {
+            Grammar.Check(kind.Naming == KindNaming.Always, IdentifierReason.NameRefused);
+            if (tail.Length != 1)
+            {
+                throw new Grammar.Invalid(Permguard.ObjectKind.Of(tail[1]) is not null
+                    ? IdentifierReason.ObjectOutsidePool
+                    : IdentifierReason.Shape);
+            }
+            name = kind.NamedByHostId ? HostId(tail[0]) : Permguard.Name.Read(tail[0]);
+        }
+        return Checked(new Scope(org, segments[0], segments[1]), tenant, kind, name, objectKind, objectId);
+    }
+
+    /// <summary>A Host's name, its <c>host_id</c>: refused as that, whatever else is wrong with it.</summary>
+    private static Name HostId(string text)
+    {
+        try
+        {
+            return Permguard.Name.Read(text);
+        }
+        catch (Grammar.Invalid)
+        {
+            throw new Grammar.Invalid(IdentifierReason.HostName);
+        }
+    }
+
+    /// <summary>The identifier of these parts, refused as an identifier when the grammar's rules do not hold for them.</summary>
+    private static Identifier Assemble(Scope scope, Tenant tenant, Kind kind, Name? name, ObjectKind? objectKind,
+        Name? objectId)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(kind);
+        try
+        {
+            return Checked(scope, tenant, kind, name, objectKind, objectId);
+        }
+        catch (Grammar.Invalid invalid)
+        {
+            throw Grammar.Refused("an identifier", Canonical(scope, tenant, kind, name, objectKind, objectId),
+                invalid.Reason);
+        }
+    }
+
+    /// <summary>The one place that checks the rules of the grammar on parts, for the parser and the constructors alike.</summary>
+    private static Identifier Checked(Scope scope, Tenant tenant, Kind kind, Name? name, ObjectKind? objectKind,
+        Name? objectId)
+    {
+        Grammar.Check(!kind.PlatformOnly || tenant.IsPlatform, IdentifierReason.PlatformKind);
+        if (kind.Naming == KindNaming.Never)
+            Grammar.Check(name is null, IdentifierReason.NameRefused);
+        else
+            Grammar.Check(name is not null,
+                kind == Kind.IdentityPool ? IdentifierReason.PoolRequired : IdentifierReason.NameRequired);
+        Grammar.Check(!kind.NamedByHostId || name!.IsUuid, IdentifierReason.HostName);
+        Grammar.Check(objectKind is null || kind == Kind.IdentityPool, IdentifierReason.ObjectOutsidePool);
+        Grammar.Check(objectKind is null == objectId is null, IdentifierReason.ObjectIdRequired);
+        return new Identifier(scope, tenant, kind, name, objectKind, objectId);
+    }
+
+    private static string Canonical(Scope scope, Tenant tenant, Kind kind, Name? name, ObjectKind? objectKind,
+        Name? objectId)
+    {
+        var text = new StringBuilder(Scheme).Append(scope).Append('/').Append(tenant).Append('/').Append(kind);
+        if (name is not null) text.Append('/').Append(name);
+        if (objectKind is not null) text.Append('/').Append(objectKind).Append('/').Append(objectId);
+        return text.ToString();
+    }
 }
 
 /// <summary>
-/// A prefix of identifiers, <c>permguard://{org}/{partition}/…/</c>: whole segments ending with <c>/</c>, covering
-/// every identifier below it and never part of a name. <c>*</c> is refused.
+/// A prefix of Permguard IDs: whole segments ending with <c>/</c>, from <c>permguard://{org}/{partition}/</c> down,
+/// such as <c>permguard://acme.com/global/eu-west-1/platform/control-plane/</c>, which covers every Control Plane of
+/// <c>platform</c>. It covers the identifiers strictly below it, segment by segment, never part of a name; its fourth
+/// segment, when present, is a tenant, its fifth a kind, and it covers at least one identifier. <c>*</c> is refused.
 /// </summary>
-public sealed class IdentifierPrefix
+public sealed class IdentifierPrefix : IEquatable<IdentifierPrefix>
 {
-    private IdentifierPrefix(string org, string partition, IReadOnlyList<string> segments)
+    private readonly string text;
+
+    private IdentifierPrefix(string text, string org, string partition, IReadOnlyList<string> segments)
     {
+        this.text = text;
         Org = org;
         Partition = partition;
         Segments = segments;
@@ -131,35 +278,81 @@ public sealed class IdentifierPrefix
     public string Org { get; }
     /// <summary>The partition.</summary>
     public string Partition { get; }
-    /// <summary>The segments after the partition.</summary>
+    /// <summary>The segments after the partition: the region, the tenant, the kind, the pool and the object kind, as far as it reaches.</summary>
     public IReadOnlyList<string> Segments { get; }
 
     /// <summary>The prefix <paramref name="text"/> names, or a refusal <c>validation</c>/<c>invalid_argument</c>.</summary>
-    public static IdentifierPrefix Parse(string text) =>
-        Grammar.ParsePrefix(text) ?? throw Grammar.Refused(text, "a prefix of identifiers",
-            "permguard://{org}/{partition}/[{segment}/…]");
+    public static IdentifierPrefix Parse(string text)
+    {
+        try
+        {
+            var (org, path) = Grammar.Split(text, Identifier.Scheme, IdentifierReason.Scheme);
+            Grammar.Check(text.EndsWith('/'), IdentifierReason.MissingSlash);
+            var below = path is { Length: > 0 } ? path[..^1] : "";
+            // `permguard://{org}/` names the trust domain: a prefix reaches at least the partition.
+            Grammar.Check(below.Length > 0, IdentifierReason.Shape);
+            var segments = Grammar.Segments(below);
+            Grammar.Check(Grammar.IsPartition(segments[0]), IdentifierReason.Partition);
+            CoversSome(segments[1..]);
+            return new IdentifierPrefix(text, org, segments[0], segments[1..]);
+        }
+        catch (Grammar.Invalid invalid)
+        {
+            throw Grammar.Refused("a prefix", text, invalid.Reason);
+        }
+    }
 
     /// <summary>Whether <paramref name="text"/> is a prefix in canonical form.</summary>
     public static bool TryParse([NotNullWhen(true)] string? text, [NotNullWhen(true)] out IdentifierPrefix? prefix)
     {
-        prefix = text is null ? null : Grammar.ParsePrefix(text);
-        return prefix is not null;
+        prefix = null;
+        if (text is null) return false;
+        try
+        {
+            prefix = Parse(text);
+            return true;
+        }
+        catch (Refusal)
+        {
+            return false;
+        }
     }
 
-    internal static IdentifierPrefix Of(string org, string partition, IReadOnlyList<string> segments) =>
-        new(org, partition, segments);
-
-    /// <summary>Whether the prefix covers <paramref name="identifier"/>, compared segment by segment.</summary>
-    public bool Covers(Identifier identifier)
+    /// <summary>Whether the segments after a prefix's partition can be followed by more of some identifier.</summary>
+    private static void CoversSome(string[] below)
     {
-        var path = identifier.Path;
-        return Org == identifier.Org && Partition == identifier.Partition && path.Count > Segments.Count &&
-               path.Take(Segments.Count).SequenceEqual(Segments, StringComparer.Ordinal);
+        if (below.Length == 0) return;
+        Grammar.Check(Grammar.IsSegment(below[0]), IdentifierReason.Segment);
+        if (below.Length == 1) return;
+        var tenant = Grammar.TenantSegment(below[1]);
+        if (below.Length == 2) return;
+        var kind = Grammar.KindOf(below[2], tenant);
+        var tail = below[3..];
+        if (tail.Length == 0)
+        {
+            // A singleton is one per partition: nothing lies below its kind.
+            Grammar.Check(kind.Naming == KindNaming.Always, IdentifierReason.CoversNothing);
+            return;
+        }
+        // Below an instance's name nothing lies; below a pool, its objects, of one kind.
+        Grammar.Check(kind == Kind.IdentityPool && tail.Length <= 2, IdentifierReason.CoversNothing);
+        Name.Read(tail[0]);
+        if (tail.Length == 2) Grammar.Check(ObjectKind.Of(tail[1]) is not null, IdentifierReason.ObjectKind);
     }
+
+    /// <summary>
+    /// Whether the prefix covers <paramref name="identifier"/>: the same org and partition, then each of the prefix's
+    /// segments equal to the identifier's, which has more. Both texts are canonical and the prefix's ends with
+    /// <c>/</c>, so this is the identifier's text starting with the prefix's.
+    /// </summary>
+    public bool Covers(Identifier identifier) => identifier.ToString().StartsWith(text, StringComparison.Ordinal);
 
     /// <summary>The canonical text.</summary>
-    public override string ToString() =>
-        $"{Identifier.Scheme}{Org}/{Partition}/" + string.Concat(Segments.Select(segment => segment + "/"));
+    public override string ToString() => text;
+
+    public bool Equals(IdentifierPrefix? other) => other is not null && other.text == text;
+    public override bool Equals(object? obj) => Equals(obj as IdentifierPrefix);
+    public override int GetHashCode() => text.GetHashCode(StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -170,7 +363,11 @@ public sealed class IdentifierPrefix
 /// </summary>
 public sealed class Reference
 {
-    private Reference(Identifier plane, string tenant, string? zone, string? ledger, string? @ref)
+    private static readonly Regex CatalogName = new(@"^[a-z][a-z0-9_-]{1,61}[a-z0-9]\z", RegexOptions.CultureInvariant);
+    private static readonly Regex RefSegment = new(@"^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
+    private const string Native = "native";
+
+    private Reference(Identifier plane, Tenant tenant, string? zone, string? ledger, string? @ref)
     {
         Plane = plane;
         Tenant = tenant;
@@ -182,7 +379,7 @@ public sealed class Reference
     /// <summary>The Plane that holds it: the token's <c>resource</c>.</summary>
     public Identifier Plane { get; }
     /// <summary>The tenant.</summary>
-    public string Tenant { get; }
+    public Tenant Tenant { get; }
     /// <summary>The zone, by name or id, on a Control or Data Plane.</summary>
     public string? Zone { get; }
     /// <summary>The ledger, by name or id, on a Control Plane.</summary>
@@ -191,15 +388,43 @@ public sealed class Reference
     public string? Ref { get; }
 
     /// <summary>The reference <paramref name="text"/> names, or a refusal <c>validation</c>/<c>invalid_argument</c>.</summary>
-    public static Reference Parse(string text) =>
-        Grammar.ParseReference(text) ?? throw Grammar.Refused(text, "a reference",
-            "{identifier}/tenants/{tenant}[/profile/native/zones/{zone}[/ledgers/{ledger}[@{ref}]]]");
+    public static Reference Parse(string text)
+    {
+        try
+        {
+            var (org, path) = Grammar.Split(text, Identifier.Scheme, IdentifierReason.Scheme);
+            Grammar.Check(path is not null, IdentifierReason.Shape);
+            var all = path!.Split('/');
+            Grammar.Check(all.Length >= 4, IdentifierReason.Shape);
+            // The tenant is read first, so that a text of the form before Permguard IDs is refused for its missing
+            // tenant; the Plane's identifier ends where its kind says.
+            Grammar.TenantSegment(all[2]);
+            var kind = Kind.Of(all[3]) ?? throw new Grammar.Invalid(IdentifierReason.Kind);
+            var own = all[..Math.Min(kind.Naming == KindNaming.Never ? 4 : 5, all.Length)];
+            Grammar.Check(!own.Contains(""), IdentifierReason.EmptySegment);
+            var plane = Identifier.Of(org, own);
+            return Below(plane, path[string.Join('/', own).Length..]);
+        }
+        catch (Grammar.Invalid invalid)
+        {
+            throw Grammar.Refused("a reference", text, invalid.Reason);
+        }
+    }
 
     /// <summary>Whether <paramref name="text"/> is a reference in canonical form.</summary>
     public static bool TryParse([NotNullWhen(true)] string? text, [NotNullWhen(true)] out Reference? reference)
     {
-        reference = text is null ? null : Grammar.ParseReference(text);
-        return reference is not null;
+        reference = null;
+        if (text is null) return false;
+        try
+        {
+            reference = Parse(text);
+            return true;
+        }
+        catch (Refusal)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -207,7 +432,7 @@ public sealed class Reference
     /// <paramref name="zone"/>, the zone's <paramref name="ledger"/> and the ledger's <paramref name="ref"/>: refused
     /// as <see cref="Parse"/> refuses the text it writes.
     /// </summary>
-    public static Reference Of(Identifier plane, string tenant, string? zone = null, string? ledger = null,
+    public static Reference Of(Identifier plane, Tenant tenant, string? zone = null, string? ledger = null,
         string? @ref = null)
     {
         ArgumentNullException.ThrowIfNull(plane);
@@ -215,12 +440,61 @@ public sealed class Reference
         return Parse(Write(plane, tenant, zone, ledger, @ref));
     }
 
-    internal static Reference Create(Identifier plane, string tenant, string? zone, string? ledger, string? @ref) =>
-        new(plane, tenant, zone, ledger, @ref);
-
-    private static string Write(Identifier plane, string tenant, string? zone, string? ledger, string? @ref)
+    /// <summary>The reference whose Plane is <paramref name="plane"/> and whose text after it is <paramref name="below"/>, <c>/</c> first.</summary>
+    private static Reference Below(Identifier plane, string below)
     {
-        var text = new StringBuilder().Append(plane).Append("/tenants/").Append(tenant);
+        var at = below.IndexOf('@');
+        var path = at < 0 ? below : below[..at];
+        var @ref = at < 0 ? null : below[(at + 1)..];
+        Grammar.Check(!path.EndsWith('/'), IdentifierReason.TrailingSlash);
+        Grammar.Check(plane.Kind == Kind.AuthorityPlane || plane.Kind == Kind.AuditPlane ||
+                      plane.Kind == Kind.InventoryPlane || plane.Kind == Kind.ControlPlane ||
+                      plane.Kind == Kind.DataPlane, IdentifierReason.NotAPlane);
+        Grammar.Check(path.StartsWith('/'), IdentifierReason.Shape);
+        var parts = Grammar.Segments(path[1..]);
+        Grammar.Check(parts.Length >= 2 && parts[0] == Grammar.Tenants, IdentifierReason.Shape);
+        var tenant = Tenant.Of(parts[1]) ?? throw new Grammar.Invalid(IdentifierReason.Tenant);
+        var holdsZones = plane.Kind == Kind.ControlPlane || plane.Kind == Kind.DataPlane;
+        var holdsLedgers = plane.Kind == Kind.ControlPlane;
+        string? zone = null, ledger = null;
+        // Only a Control or Data Plane holds zones, each under `profile/native`, and only a Control Plane a zone's
+        // ledgers.
+        switch (parts[2..])
+        {
+            case []:
+                break;
+            case ["profile", ..] when !holdsZones:
+                throw new Grammar.Invalid(IdentifierReason.ProfileNotHere);
+            case ["zones", ..] when holdsZones:
+                throw new Grammar.Invalid(IdentifierReason.ProfileRequired);
+            case ["profile", var profile, ..] when profile != Native:
+                throw new Grammar.Invalid(IdentifierReason.ProfileOther);
+            case ["profile", Native, "zones", var named] when holdsZones:
+                zone = Catalog(named);
+                break;
+            case ["profile", Native, "zones", var named, "ledgers", var held] when holdsLedgers:
+                zone = Catalog(named);
+                ledger = Catalog(held);
+                break;
+            default:
+                throw new Grammar.Invalid(IdentifierReason.Shape);
+        }
+        if (@ref is not null)
+        {
+            Grammar.Check(ledger is not null, IdentifierReason.Shape);
+            Grammar.Check(@ref.Length > 0 && Grammar.Bytes(@ref) <= 255 && @ref.Split('/').All(RefSegment.IsMatch),
+                IdentifierReason.RefName);
+        }
+        return new Reference(plane, tenant, zone, ledger, @ref);
+    }
+
+    /// <summary>A zone or a ledger: its id, a UUID in lower case, or a name the catalog accepts.</summary>
+    private static string Catalog(string text) =>
+        Grammar.IsUuid(text) || CatalogName.IsMatch(text) ? text : throw new Grammar.Invalid(IdentifierReason.CatalogName);
+
+    private static string Write(Identifier plane, Tenant tenant, string? zone, string? ledger, string? @ref)
+    {
+        var text = new StringBuilder().Append(plane).Append('/').Append(Grammar.Tenants).Append('/').Append(tenant);
         if (zone is not null) text.Append("/profile/native/zones/").Append(zone);
         if (ledger is not null) text.Append("/ledgers/").Append(ledger);
         if (@ref is not null) text.Append('@').Append(@ref);
@@ -231,163 +505,110 @@ public sealed class Reference
     public override string ToString() => Write(Plane, Tenant, Zone, Ledger, Ref);
 }
 
-/// <summary>The grammar of identifiers, prefixes and references, as Canonical form and Workspace remotes write it.</summary>
+/// <summary>
+/// The steps every form of a Permguard ID shares, as Permguard's crate <c>permguard-id</c> takes them, in its order,
+/// so that each refusal names the same <see cref="IdentifierReason"/>: the checks on the whole text, the org, the
+/// segments, and the tenant and the kind at their fixed positions.
+/// </summary>
 internal static class Grammar
 {
-    private static readonly Regex Uuid = new(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z",
-        RegexOptions.CultureInvariant);
-    private static readonly Regex Segment = new(@"^[a-z0-9][a-z0-9-]{0,62}\z", RegexOptions.CultureInvariant);
-    private static readonly Regex Label = new(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
-    private static readonly Regex CatalogName = new(@"^[a-z][a-z0-9_-]{1,61}[a-z0-9]\z", RegexOptions.CultureInvariant);
-    private static readonly Regex RefSegment = new(@"^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
-    private static readonly string[] Principals = ["identity", "workload"];
-    private static readonly string[] Holders =
-        ["authority-plane", "audit-plane", "inventory-plane", "control-plane", "data-plane"];
+    /// <summary>The segment that opens what a Plane holds of a tenant, in a reference: never a name.</summary>
+    internal const string Tenants = "tenants";
+    /// <summary>The kind of the form before Permguard IDs that is no kind any more: an application.</summary>
+    private const string KindBefore = "application";
 
-    internal static Refusal Refused(string text, string what, string form) =>
-        Refusal.Malformed(Codes.InvalidArgument,
-            $"'{Shown(text)}' is not {what} in canonical form: {form}, lower case, no '%', '*', query, fragment, " +
-            "empty or '.' segment");
+    /// <summary>A text that is not the form it was read as, for its reason; made a <see cref="Refusal"/> where the text is known.</summary>
+    internal sealed class Invalid(IdentifierReason reason) : Exception(reason.Token)
+    {
+        internal IdentifierReason Reason { get; } = reason;
+    }
+
+    internal static void Check([DoesNotReturnIf(false)] bool condition, IdentifierReason reason)
+    {
+        if (!condition) throw new Invalid(reason);
+    }
+
+    /// <summary><paramref name="text"/> refused as <paramref name="noun"/>, for <paramref name="reason"/>: <c>validation</c>/<c>invalid_argument</c>.</summary>
+    internal static Refusal Refused(string noun, string text, IdentifierReason reason) =>
+        Refusal.Invalid(reason == IdentifierReason.TooLong
+            // Never quoted back whole: the bound is what keeps a log line short.
+            ? $"{noun} of {Bytes(text)} bytes is refused: {reason.Sentence}"
+            : $"'{Shown(text)}' is not {noun}: {reason.Sentence}", reason);
 
     /// <summary>At most 256 characters of a text a refusal names, without a control character.</summary>
     internal static string Shown(string text) =>
         new(text.Where(character => !char.IsControl(character)).Take(256).ToArray());
 
-    internal static bool IsUuid(string text) => Uuid.IsMatch(text);
+    internal static int Bytes(string text) => Encoding.UTF8.GetByteCount(text);
 
-    internal static bool IsTenant(string text) => text is "administration" or "application" || IsUuid(text);
-
-    private static bool IsPartition(string text) => text == "global" || IsUuid(text);
-
-    private static bool IsName(string text) => text != "tenants" && Segment.IsMatch(text);
-
-    private static bool IsOrg(string text)
+    /// <summary>The org and the path after it, none when there is no <c>/</c>.</summary>
+    internal static (string Org, string? Path) Split(string text, string scheme, IdentifierReason wrongScheme)
     {
-        var labels = text.Split('.');
-        return text.Length <= 253 && labels.All(Label.IsMatch) && !labels[^1].All(char.IsAsciiDigit);
-    }
-
-    private static KindNaming? NamingOf(string kind) =>
-        Identifier.Kinds.FirstOrDefault(known => known.Name == kind)?.Naming;
-
-    /// <summary>The org and the path after it, the checks every form shares; null when refused.</summary>
-    private static (string Org, string? Path)? Front(string text)
-    {
-        if (Encoding.UTF8.GetByteCount(text) > Identifier.MaxBytes || !text.StartsWith(Identifier.Scheme, StringComparison.Ordinal))
-            return null;
-        var rest = text[Identifier.Scheme.Length..];
-        if (rest.IndexOfAny(['%', '*', '?', '#']) >= 0) return null;
+        ArgumentNullException.ThrowIfNull(text);
+        Check(Bytes(text) <= Identifier.MaxBytes, IdentifierReason.TooLong);
+        Check(text.StartsWith(scheme, StringComparison.Ordinal), wrongScheme);
+        var rest = text[scheme.Length..];
+        Check(!rest.Contains('%'), IdentifierReason.Encoded);
+        Check(!rest.Contains('*'), IdentifierReason.Wildcard);
+        Check(rest.IndexOfAny(['?', '#']) < 0, IdentifierReason.QueryOrFragment);
         var slash = rest.IndexOf('/');
         var org = slash < 0 ? rest : rest[..slash];
-        if (!IsOrg(org)) return null;
+        Check(IsOrg(org), IdentifierReason.Org);
         return (org, slash < 0 ? null : rest[(slash + 1)..]);
     }
 
-    /// <summary>(tenant, principal, name) of an identifier of <paramref name="kind"/> whose segments after it are <paramref name="tail"/>.</summary>
-    private static (string? Tenant, string? Principal, string? Name)? Tail(string kind, string[] tail)
+    /// <summary>The <c>/</c>-separated segments of <paramref name="path"/>, none empty.</summary>
+    internal static string[] Segments(string path)
     {
-        var naming = NamingOf(kind)!.Value;
-        if (kind == "authority-plane" && tail.Length == 4)
-        {
-            return tail[0] == "tenants" && IsTenant(tail[1]) && Principals.Contains(tail[2]) && IsName(tail[3])
-                ? (tail[1], tail[2], tail[3])
-                : null;
-        }
-        if (kind == "application" && tail.Length == 3)
-        {
-            return tail[0] == "tenants" && IsTenant(tail[1]) && tail[1] != "administration" && IsName(tail[2])
-                ? (tail[1], null, tail[2])
-                : null;
-        }
-        if (tail.Length == 0) return naming != KindNaming.Always ? (null, null, null) : null;
-        if (tail.Length != 1 || naming == KindNaming.Never || !IsName(tail[0])) return null;
-        if ((kind is "host" or "infrastructure-host") && !IsUuid(tail[0])) return null;
-        return (null, null, tail[0]);
-    }
-
-    private static Identifier? IdentifierOf(string org, string[] segments)
-    {
-        if (segments.Length < 3 || segments.Contains("")) return null;
-        var (partition, region, kind) = (segments[0], segments[1], segments[2]);
-        if (!IsPartition(partition) || !Segment.IsMatch(region) || NamingOf(kind) is null) return null;
-        if (Tail(kind, segments[3..]) is not { } tail) return null;
-        return Identifier.Of(org, partition, region, kind, tail.Tenant, tail.Principal, tail.Name);
-    }
-
-    internal static Identifier? ParseIdentifier(string text)
-    {
-        if (Front(text) is not { Path: { } path } front || path.EndsWith('/')) return null;
-        return IdentifierOf(front.Org, path.Split('/'));
-    }
-
-    internal static IdentifierPrefix? ParsePrefix(string text)
-    {
-        if (Front(text) is not { Path: { } path } front || !path.EndsWith('/') || path == "/") return null;
-        var segments = path[..^1].Split('/');
-        if (segments.Contains("") || !IsPartition(segments[0]) || !segments[1..].All(Segment.IsMatch)) return null;
-        if (segments.Length >= 3)
-        {
-            var (kind, tail) = (segments[2], segments[3..]);
-            // Some identifier of the kind has more segments than the prefix, starting with them.
-            if (NamingOf(kind) is null || kind is "platform-plane" or "tenant-plane") return null;
-            if (tail.Length > 0)
-            {
-                if (kind is not ("application" or "authority-plane") || tail[0] != "tenants") return null;
-                if (tail.Length >= 2)
-                {
-                    if (!IsTenant(tail[1])) return null;
-                    var ends = kind == "application"
-                        ? tail.Length == 2 && tail[1] != "administration"
-                        : tail.Length == 2 || (tail.Length == 3 && Principals.Contains(tail[2]));
-                    if (!ends) return null;
-                }
-            }
-        }
-        return IdentifierPrefix.Of(front.Org, segments[0], segments[1..]);
-    }
-
-    /// <summary>A zone's or a ledger's name or id: a UUID in lower case, or a name the catalog accepts.</summary>
-    private static bool IsCatalog(string text) => IsUuid(text) || CatalogName.IsMatch(text);
-
-    internal static Reference? ParseReference(string text)
-    {
-        if (Front(text) is not { Path: { } whole } front) return null;
-        var at = whole.IndexOf('@');
-        var path = at < 0 ? whole : whole[..at];
-        var @ref = at < 0 ? null : whole[(at + 1)..];
-        if (path.EndsWith('/')) return null;
         var segments = path.Split('/');
-        if (segments.Length < 3 || !Holders.Contains(segments[2])) return null;
-        var kind = segments[2];
-        var named = kind switch
-        {
-            "control-plane" or "data-plane" => 1,
-            "authority-plane" => 0,
-            _ => segments.Length > 3 && segments[3] != "tenants" ? 1 : 0,
-        };
-        if (segments.Length < 3 + named) return null;
-        var plane = IdentifierOf(front.Org, segments[..(3 + named)]);
-        var below = segments[(3 + named)..];
-        if (plane is null || below.Length < 2 || below[0] != "tenants" || !IsTenant(below[1])) return null;
-        var after = below[2..];
-        string? zone = null, ledger = null;
-        if (after.Length > 0)
-        {
-            // Only a Control or Data Plane holds zones, each under `profile/native`, and only a Control Plane a
-            // zone's ledgers.
-            if (kind is not ("control-plane" or "data-plane") || after.Length is not (4 or 6) ||
-                after[0] != "profile" || after[1] != "native" || after[2] != "zones" || !IsCatalog(after[3]))
-                return null;
-            zone = after[3];
-            if (after.Length == 6)
-            {
-                if (kind != "control-plane" || after[4] != "ledgers" || !IsCatalog(after[5])) return null;
-                ledger = after[5];
-            }
-        }
-        if (@ref is not null &&
-            (ledger is null || @ref.Length is 0 or > 255 || !@ref.Split('/').All(RefSegment.IsMatch)))
-            return null;
-        return Reference.Create(plane, below[1], zone, ledger, @ref);
+        Check(!segments.Contains(""), IdentifierReason.EmptySegment);
+        return segments;
     }
+
+    /// <summary>The fourth segment: a tenant. A kind there, or the kind <c>application</c> of before, is the form before Permguard IDs.</summary>
+    internal static Tenant TenantSegment(string text) =>
+        Tenant.Of(text) ?? throw new Invalid(Kind.Of(text) is not null || text == KindBefore
+            ? IdentifierReason.NoTenant
+            : IdentifierReason.Tenant);
+
+    /// <summary>Whether <paramref name="text"/> is a tenant: <c>platform</c> or an Account ID.</summary>
+    internal static bool IsTenant(string text) => Tenant.Of(text) is not null;
+
+    /// <summary>The fifth segment: a kind, of <paramref name="tenant"/> when the kind is only ever <c>platform</c>'s.</summary>
+    internal static Kind KindOf(string text, Tenant tenant)
+    {
+        var kind = Kind.Of(text) ?? throw new Invalid(IdentifierReason.Kind);
+        Check(!kind.PlatformOnly || tenant.IsPlatform, IdentifierReason.PlatformKind);
+        return kind;
+    }
+
+    /// <summary>A DNS name in lower-case ASCII, with no port, no user and no trailing dot, whose last label is not all digits.</summary>
+    internal static bool IsOrg(string text)
+    {
+        var labels = text.Split('.');
+        return text.Length <= 253 && labels.All(label => IsSegment(label) && !label.EndsWith('-')) &&
+               !labels[^1].All(char.IsAsciiDigit);
+    }
+
+    /// <summary>A plain segment, such as a region: <c>[a-z0-9-]</c>, 1 to 63 characters, not starting with <c>-</c>.</summary>
+    internal static bool IsSegment(string text) =>
+        text.Length is >= 1 and <= 63 && text[0] != '-' && text.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-');
+
+    /// <summary><c>global</c>, or a UUID in lower case: a dedicated partition.</summary>
+    internal static bool IsPartition(string text) => text == "global" || IsUuid(text);
+
+    /// <summary>Whether <paramref name="text"/> has a UUID's shape, read as bytes: 36 of them, hyphens at 8, 13, 18 and 23.</summary>
+    internal static bool UuidShaped(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        return bytes.Length == 36 && bytes[8] == '-' && bytes[13] == '-' && bytes[18] == '-' && bytes[23] == '-';
+    }
+
+    /// <summary>A UUID of any version in its one spelling: lower-case hexadecimal, 8-4-4-4-12.</summary>
+    internal static bool IsUuid(string text) =>
+        text.Length == 36 && UuidShaped(text) &&
+        text.Select((c, at) => at is 8 or 13 or 18 or 23 || c is >= '0' and <= '9' or >= 'a' and <= 'f').All(ok => ok);
+
+    /// <summary>A UUID v7 of the RFC variant, in its one spelling.</summary>
+    internal static bool IsUuidV7(string text) => IsUuid(text) && text[14] == '7' && text[19] is '8' or '9' or 'a' or 'b';
 }

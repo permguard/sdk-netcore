@@ -344,20 +344,21 @@ public sealed class DpopVectorsTests
 
     /// <summary>
     /// The certificate of the DPoP vectors' Ed25519 key, <c>CN=orders</c> with the URI SAN
-    /// <c>permguard://acme.com/global/eu-west-1/application/orders</c>, self-signed by that key, valid from 2026 to
-    /// 2126: <c>openssl req -x509 -new -key &lt;the vector's PKCS#8&gt; -subj /CN=orders -addext subjectAltName=URI:…</c>.
+    /// <c>permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders</c>, self-signed by
+    /// that key, valid from 2026 to 2126: <c>openssl req -x509 -new -key &lt;the vector's PKCS#8&gt; -subj /CN=orders
+    /// -addext subjectAltName=URI:… -not_before 20260101000000Z -not_after 21260101000000Z</c>.
     /// </summary>
     private const string Ed25519VectorCertificate = """
         -----BEGIN CERTIFICATE-----
-        MIIBgDCCATKgAwIBAgIUccGxYz6SHt1W/z6R4d/lMbXfxZcwBQYDK2VwMBExDzAN
+        MIIBfjCCATCgAwIBAgIUdNXAbX7mEP/ZklPQtDa1BmI/H8AwBQYDK2VwMBExDzAN
         BgNVBAMMBm9yZGVyczAgFw0yNjAxMDEwMDAwMDBaGA8yMTI2MDEwMTAwMDAwMFow
         ETEPMA0GA1UEAwwGb3JkZXJzMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7h
-        cvPapiMlrwIaaPcHURqjgZkwgZYwHQYDVR0OBBYEFFsnqlWJF5dw5HV1sWKh3tl7
-        i/xtMB8GA1UdIwQYMBaAFFsnqlWJF5dw5HV1sWKh3tl7i/xtMA8GA1UdEwEB/wQF
-        MAMBAf8wQwYDVR0RBDwwOoY4cGVybWd1YXJkOi8vYWNtZS5jb20vZ2xvYmFsL2V1
-        LXdlc3QtMS9hcHBsaWNhdGlvbi9vcmRlcnMwBQYDK2VwA0EA5B/ed71ldjnpuivw
-        vycCxisTiMaI0MhViNzINM3L0AAfuPxVzFom2fLNaFlfDI7FfTd9rlOQF9ITc8eA
-        xquKCg==
+        cvPapiMlrwIaaPcHURqjgZcwgZQwHQYDVR0OBBYEFFsnqlWJF5dw5HV1sWKh3tl7
+        i/xtMA8GA1UdEwEB/wQFMAMBAf8wYgYDVR0RBFswWYZXcGVybWd1YXJkOi8vYWNt
+        ZS5jb20vZ2xvYmFsL2V1LXdlc3QtMS9wbGF0Zm9ybS9pZGVudGl0eS1wb29sL2Rl
+        ZmF1bHQvYXBwbGljYXRpb24vb3JkZXJzMAUGAytlcANBAObGcmoGiFG+d8Ald+Cc
+        7UrssKCHIO9XuC3GO3rbn4/PUAlgm31aqxm9d1+w2eEGNrnuyAOS5fad5Gzh9i2O
+        yw4=
         -----END CERTIFICATE-----
         """;
 

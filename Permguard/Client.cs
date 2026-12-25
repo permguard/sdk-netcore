@@ -63,7 +63,7 @@ public sealed class Client : IAsyncDisposable
         if (options.Resource is not null)
         {
             var identifier = Identifier.Parse(options.Resource);
-            if (identifier.Kind != "data-plane")
+            if (identifier.Kind != Kind.DataPlane)
             {
                 throw Refusal.Malformed(Codes.InvalidArgument,
                     $"the resource {identifier} is not a Data Plane's identifier: the client asks a Data Plane");

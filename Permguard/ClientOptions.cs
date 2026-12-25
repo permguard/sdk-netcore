@@ -12,7 +12,7 @@ public sealed class ClientOptions
 
     /// <summary>
     /// The identifier of the Data Plane the client asks, such as
-    /// <c>permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01</c>: the <c>resource</c> every token is
+    /// <c>permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01</c>: the <c>resource</c> every token is
     /// asked for. Given by the caller, never taken from what the server says; required with
     /// <see cref="Credential"/>.
     /// </summary>
