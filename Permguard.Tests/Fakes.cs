@@ -230,7 +230,7 @@ internal sealed class FakePermguard : IAsyncDisposable
     {
         version = 1,
         platform = "permguard://cluster.local/global/default/platform-plane",
-        org = "localhost",
+        org = "cluster.local",
         partition = "global",
         infrastructure = new { sources = new[] { new { name = "local", kind = "x509" } } },
         authority = new { identifier = DocumentAuthority, url = DocumentUrl ?? Platform, issuer = Issuer },

@@ -1114,7 +1114,7 @@ public sealed class CredentialTests : IDisposable
         var (certificate, key) = pki.CertificateFor("developer", [Developer]);
         foreach (var resource in new[]
                  {
-                     "permguard://localhost/0198f2aa-0000-7000-8000-000000000010/local/data-plane/dp-01",
+                     "permguard://cluster.local/0198f2aa-0000-7000-8000-000000000010/local/data-plane/dp-01",
                      "permguard://acme.com/global/local/data-plane/dp-01",
                  })
         {
@@ -1130,7 +1130,7 @@ public sealed class CredentialTests : IDisposable
                 });
                 var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
                 Assert.Equal(("validation", Codes.Usage,
-                        $"the resource {resource} is not of the Platform Plane's partition, localhost/global: its tokens " +
+                        $"the resource {resource} is not of the Platform Plane's partition, cluster.local/global: its tokens " +
                         "would be asked of another installation"),
                     (refusal.ErrorClass, refusal.Code, refusal.Detail));
             }
