@@ -135,11 +135,11 @@ internal sealed record DataCall(string Transport, string? Scheme, JsonObject? Cl
 /// </summary>
 internal sealed class FakePermguard : IAsyncDisposable
 {
-    internal const string Resource = "permguard://localhost/global/local/data-plane/dp-01";
-    internal const string AuthorityIdentifier = "permguard://localhost/global/local/authority-plane";
+    internal const string Resource = "permguard://cluster.local/global/default/data-plane/dp-01";
+    internal const string AuthorityIdentifier = "permguard://cluster.local/global/default/authority-plane";
     /// <summary>What the lab's source maps an external PKI's certificate to, named by the PKI's own names alone.</summary>
-    internal const string Mapped = "permguard://localhost/global/local/authority-plane/tenants/application/identity/orders";
-    internal const string Workload = "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing";
+    internal const string Mapped = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/orders";
+    internal const string Workload = "permguard://cluster.local/global/default/authority-plane/tenants/application/workload/billing";
     private const string JwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
     private readonly WebApplication application;
     private string nonce = "n-1";
@@ -229,13 +229,13 @@ internal sealed class FakePermguard : IAsyncDisposable
     private IResult Document() => Results.Json(new
     {
         version = 1,
-        platform = "permguard://localhost/global/local/platform-plane",
-        org = "localhost",
+        platform = "permguard://cluster.local/global/default/platform-plane",
+        org = "cluster.local",
         partition = "global",
         infrastructure = new { sources = new[] { new { name = "local", kind = "x509" } } },
         authority = new { identifier = DocumentAuthority, url = DocumentUrl ?? Platform, issuer = Issuer },
-        audit = new { identifier = "permguard://localhost/global/local/audit-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
-        inventory = new { identifier = "permguard://localhost/global/local/inventory-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
+        audit = new { identifier = "permguard://cluster.local/global/default/audit-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
+        inventory = new { identifier = "permguard://cluster.local/global/default/inventory-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         digest = "sha256:" + new string('0', 64),
     });
 
