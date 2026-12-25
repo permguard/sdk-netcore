@@ -48,9 +48,14 @@ jobs:
             rustup default "$toolchain"
             (cd "$RUNNER_TEMP/permguard-source" && cargo build --locked --release -p permguard-all-in-one -p permguard-cli)
             echo "PERMGUARD_BIN=$RUNNER_TEMP/permguard-source/target/release" >> "$GITHUB_ENV"
+            # The configurations from the same checkout, never fetched again over the network.
+            echo "PERMGUARD_SOURCE=$RUNNER_TEMP/permguard-source" >> "$GITHUB_ENV"
           fi
       - name: Two servers, over TLS and mutual TLS, serving a ledger
-        run: echo "E2E_DIR=$(bash scripts/e2e-server.sh "$RUNNER_TEMP/permguard")" >> "$GITHUB_ENV"
+        # Assigned apart, so that the step fails when the servers do not come up.
+        run: |
+          dir="$(bash scripts/e2e-server.sh "$RUNNER_TEMP/permguard")"
+          echo "E2E_DIR=$dir" >> "$GITHUB_ENV"
       - name: Every credential and both transports
         # A skipped test passes, so the step also requires that both ran.
         run: |
@@ -58,4 +63,4 @@ jobs:
           grep -q "Passed:     2, Skipped:     0" e2e.log
       - name: The servers' logs
         if: failure()
-        run: tail -100 "$RUNNER_TEMP"/permguard/*/server.log
+        run: tail -n 100 "$RUNNER_TEMP"/permguard/*/server.log
