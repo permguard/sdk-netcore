@@ -10,9 +10,9 @@ namespace Permguard;
 /// ID. Every such refusal is <c>invalid_argument</c>; <see cref="Token"/> is the stable token the shared vectors write
 /// beside it, the one Permguard's crate <c>permguard-id</c> names it by.
 /// </summary>
-public sealed class IdentifierReason
+public sealed class PermguardIdReason
 {
-    private IdentifierReason(string token, string sentence)
+    private PermguardIdReason(string token, string sentence)
     {
         Token = token;
         Sentence = sentence;
@@ -26,72 +26,72 @@ public sealed class IdentifierReason
     /// <summary>The token.</summary>
     public override string ToString() => Token;
 
-    public static readonly IdentifierReason TooLong = new("too_long", "it is longer than 2048 bytes");
-    public static readonly IdentifierReason Scheme = new("scheme", "it starts with `permguard://`, in lower case");
-    public static readonly IdentifierReason SpiffeScheme = new("spiffe_scheme", "it starts with `spiffe://`, in lower case");
-    public static readonly IdentifierReason Encoded = new("encoded", "percent-encoding is refused, never decoded");
-    public static readonly IdentifierReason Wildcard = new("wildcard", "`*` is refused everywhere: nothing holds a wildcard");
-    public static readonly IdentifierReason QueryOrFragment = new("query_or_fragment", "a query or a fragment is refused");
-    public static readonly IdentifierReason Org = new("org",
+    public static readonly PermguardIdReason TooLong = new("too_long", "it is longer than 2048 bytes");
+    public static readonly PermguardIdReason Scheme = new("scheme", "it starts with `permguard://`, in lower case");
+    public static readonly PermguardIdReason SpiffeScheme = new("spiffe_scheme", "it starts with `spiffe://`, in lower case");
+    public static readonly PermguardIdReason Encoded = new("encoded", "percent-encoding is refused, never decoded");
+    public static readonly PermguardIdReason Wildcard = new("wildcard", "`*` is refused everywhere: nothing holds a wildcard");
+    public static readonly PermguardIdReason QueryOrFragment = new("query_or_fragment", "a query or a fragment is refused");
+    public static readonly PermguardIdReason Org = new("org",
         "the org is a DNS name in lower-case ASCII, with no port, no user and no trailing dot");
-    public static readonly IdentifierReason EmptySegment = new("empty_segment", "an empty segment is refused");
-    public static readonly IdentifierReason TrailingSlash = new("trailing_slash", "it never ends with `/`: a prefix does");
-    public static readonly IdentifierReason MissingSlash = new("missing_slash",
+    public static readonly PermguardIdReason EmptySegment = new("empty_segment", "an empty segment is refused");
+    public static readonly PermguardIdReason TrailingSlash = new("trailing_slash", "it never ends with `/`: a prefix does");
+    public static readonly PermguardIdReason MissingSlash = new("missing_slash",
         "a prefix ends with `/`: without it an entry is one identifier");
-    public static readonly IdentifierReason Segment = new("segment",
+    public static readonly PermguardIdReason Segment = new("segment",
         "a region is `[a-z0-9-]`, 1 to 63 characters, not starting with `-`");
-    public static readonly IdentifierReason Partition = new("partition",
+    public static readonly PermguardIdReason Partition = new("partition",
         "the partition is `global` or a UUID in lower case with hyphens");
-    public static readonly IdentifierReason Tenant = new("tenant",
+    public static readonly PermguardIdReason Tenant = new("tenant",
         "a tenant, the fourth segment and the one after `tenants/`, is `platform` or an Account ID, exactly 16 " +
         "decimal digits, the first not `0`");
-    public static readonly IdentifierReason NoTenant = new("no_tenant",
+    public static readonly PermguardIdReason NoTenant = new("no_tenant",
         "the fourth segment is the tenant, `platform` or an Account ID, and the kind the fifth: `…/{region}/{kind}` is " +
         "the form before Permguard IDs, now `…/{region}/platform/{kind}`, and an application or a principal is an " +
         "object of an identity pool, `…/{region}/platform/identity-pool/default/{object-kind}/{id}`");
-    public static readonly IdentifierReason Kind = new("kind",
+    public static readonly PermguardIdReason Kind = new("kind",
         "the fifth segment is a kind: platform-plane, authority-plane, audit-plane, inventory-plane, control-plane, " +
         "data-plane, host, infrastructure-host, identity-pool or tenant-plane");
-    public static readonly IdentifierReason PlatformKind = new("platform_kind",
+    public static readonly PermguardIdReason PlatformKind = new("platform_kind",
         "the Platform, Authority, Audit, Inventory and Tenant Plane and the Hosts are the tenant `platform`'s: only a " +
         "Control Plane, a Data Plane and an identity pool are of an Account ID");
-    public static readonly IdentifierReason PoolRequired = new("pool_required",
+    public static readonly PermguardIdReason PoolRequired = new("pool_required",
         "an identity pool always has its pool, `default` in Community");
-    public static readonly IdentifierReason ObjectKind = new("object_kind",
+    public static readonly PermguardIdReason ObjectKind = new("object_kind",
         "an object kind is identity, workload, application, identity-source, group, role, permission, " +
         "service-catalog, ai-gateway, model, mcp-gateway, mcp-server or tool");
-    public static readonly IdentifierReason ObjectIdRequired = new("object_id_required",
+    public static readonly PermguardIdReason ObjectIdRequired = new("object_id_required",
         "an object kind is always followed by its id");
-    public static readonly IdentifierReason ObjectOutsidePool = new("object_outside_pool",
+    public static readonly PermguardIdReason ObjectOutsidePool = new("object_outside_pool",
         "an object kind follows only `identity-pool/{pool}`");
-    public static readonly IdentifierReason HostName = new("host_name",
+    public static readonly PermguardIdReason HostName = new("host_name",
         "a Host's name is its host_id, a UUID v7 in lower case");
-    public static readonly IdentifierReason NameRequired = new("name_required",
+    public static readonly PermguardIdReason NameRequired = new("name_required",
         "a Control, Data, Audit or Inventory Plane and a Host, federated or not, always have a name");
-    public static readonly IdentifierReason NameRefused = new("name_refused",
+    public static readonly PermguardIdReason NameRefused = new("name_refused",
         "the Platform, Authority and Tenant Plane are one per partition and take no name");
-    public static readonly IdentifierReason Name = new("name",
+    public static readonly PermguardIdReason Name = new("name",
         "a name, a pool or an id is a UUID v7, or a chosen name: `[a-z0-9]`, then `[a-z0-9-]`, 1 to 63 characters, " +
         "ending with a letter or a digit");
-    public static readonly IdentifierReason NameUuid = new("name_uuid",
+    public static readonly PermguardIdReason NameUuid = new("name_uuid",
         "a name shaped as a UUID is a UUID v7 in lower case: version 7, the RFC variant");
-    public static readonly IdentifierReason TenantsName = new("tenants_name",
+    public static readonly PermguardIdReason TenantsName = new("tenants_name",
         "`tenants` is never a name: it opens what a Plane holds of a tenant");
-    public static readonly IdentifierReason CoversNothing = new("covers_nothing", "no identifier lies below it");
-    public static readonly IdentifierReason NotAPlane = new("not_a_plane",
+    public static readonly PermguardIdReason CoversNothing = new("covers_nothing", "no identifier lies below it");
+    public static readonly PermguardIdReason NotAPlane = new("not_a_plane",
         "a reference starts with the identifier of an Authority, Audit, Inventory, Control or Data Plane");
-    public static readonly IdentifierReason ProfileRequired = new("profile_required",
+    public static readonly PermguardIdReason ProfileRequired = new("profile_required",
         "a zone follows the resource profile, `profile/native`");
-    public static readonly IdentifierReason ProfileOther = new("profile_other",
+    public static readonly PermguardIdReason ProfileOther = new("profile_other",
         "the resource profile is `native`, and nothing else");
-    public static readonly IdentifierReason ProfileNotHere = new("profile_not_here",
+    public static readonly PermguardIdReason ProfileNotHere = new("profile_not_here",
         "only a Control or Data Plane takes a resource profile");
-    public static readonly IdentifierReason CatalogName = new("catalog_name",
+    public static readonly PermguardIdReason CatalogName = new("catalog_name",
         "a zone or a ledger is a catalog name or an id, a UUID in lower case with hyphens");
-    public static readonly IdentifierReason RefName = new("ref_name",
+    public static readonly PermguardIdReason RefName = new("ref_name",
         "a ref is `/`-separated segments of `a-z 0-9 - _`, each starting with a letter and ending with a letter or a " +
         "digit");
-    public static readonly IdentifierReason Shape = new("shape", "its segments are not one of the forms it takes");
+    public static readonly PermguardIdReason Shape = new("shape", "its segments are not one of the forms it takes");
 }
 
 /// <summary>Whether the identifiers of a kind take a name: there is no third rule.</summary>
@@ -229,7 +229,7 @@ public sealed class Tenant : IEquatable<Tenant>
 
     /// <summary>The tenant <paramref name="text"/> names, or a refusal <c>validation</c>/<c>invalid_argument</c>.</summary>
     public static Tenant Parse(string text) =>
-        Of(text) ?? throw Grammar.Refused("a tenant", text, IdentifierReason.Tenant);
+        Of(text) ?? throw Grammar.Refused("a tenant", text, PermguardIdReason.Tenant);
 
     /// <summary>Whether <paramref name="text"/> is <c>platform</c> or an Account ID.</summary>
     public static bool TryParse([NotNullWhen(true)] string? text, [NotNullWhen(true)] out Tenant? tenant)
@@ -284,16 +284,16 @@ public sealed class Name : IEquatable<Name>
     /// <summary>The name <paramref name="text"/> is, or <see cref="Grammar.Invalid"/> with why it is none.</summary>
     internal static Name Read(string text)
     {
-        Grammar.Check(Grammar.Bytes(text) <= Identifier.MaxBytes, IdentifierReason.TooLong);
-        Grammar.Check(text != Grammar.Tenants, IdentifierReason.TenantsName);
+        Grammar.Check(Grammar.Bytes(text) <= PermguardId.MaxBytes, PermguardIdReason.TooLong);
+        Grammar.Check(text != Grammar.Tenants, PermguardIdReason.TenantsName);
         if (Grammar.UuidShaped(text))
         {
-            Grammar.Check(Grammar.IsUuidV7(text), IdentifierReason.NameUuid);
+            Grammar.Check(Grammar.IsUuidV7(text), PermguardIdReason.NameUuid);
             return new Name(text);
         }
         var chosen = text.Length is >= 1 and <= 63 && text.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-') &&
                      text[0] != '-' && text[^1] != '-';
-        Grammar.Check(chosen, IdentifierReason.Name);
+        Grammar.Check(chosen, PermguardIdReason.Name);
         return new Name(text);
     }
 
@@ -314,11 +314,11 @@ public sealed record Scope
 {
     public Scope(string org, string partition, string region)
     {
-        Org = Grammar.IsOrg(org) ? org : throw Grammar.Refused("an org", org, IdentifierReason.Org);
+        Org = Grammar.IsOrg(org) ? org : throw Grammar.Refused("an org", org, PermguardIdReason.Org);
         Partition = Grammar.IsPartition(partition)
             ? partition
-            : throw Grammar.Refused("a partition", partition, IdentifierReason.Partition);
-        Region = Grammar.IsSegment(region) ? region : throw Grammar.Refused("a region", region, IdentifierReason.Segment);
+            : throw Grammar.Refused("a partition", partition, PermguardIdReason.Partition);
+        Region = Grammar.IsSegment(region) ? region : throw Grammar.Refused("a region", region, PermguardIdReason.Segment);
     }
 
     /// <summary>The trust domain.</summary>

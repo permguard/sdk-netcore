@@ -88,12 +88,12 @@ public sealed class CredentialCertificate
     private static string? ClientIdOf(X509Certificate2 certificate, string source)
     {
         var uris = UriNames(certificate);
-        var named = uris.Where(uri => uri.StartsWith(Permguard.Identifier.Scheme, StringComparison.Ordinal)).ToList();
+        var named = uris.Where(uri => uri.StartsWith(Permguard.PermguardId.Scheme, StringComparison.Ordinal)).ToList();
         if (named.Count > 1)
             throw Refusal.Usage($"{source}: the certificate names {named.Count} Permguard IDs as URI SANs: a credential proves one");
         if (named.Count == 1)
         {
-            return Permguard.Identifier.TryParse(named[0], out _)
+            return Permguard.PermguardId.TryParse(named[0], out _)
                 ? named[0]
                 : throw Refusal.Usage(
                     $"{source}: the certificate's URI SAN '{Grammar.Shown(named[0])}' is no workload identifier in canonical form");

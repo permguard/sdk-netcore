@@ -314,13 +314,13 @@ The client sends what `TokenAsync` returns only when it is bound as asked: a `To
 
 ## Identifiers, references and selectors
 
-`Identifier`, `IdentifierPrefix` and `Reference` read and write Permguard IDs, their prefixes and the references to what a Plane holds, in their one canonical form; `PlaneResource` and `Selector` the resources and selectors of a token's `authorization_details`.
+`PermguardId`, `PermguardIdPrefix` and `Reference` read and write Permguard IDs, their prefixes and the references to what a Plane holds, in their one canonical form; `PlaneResource` and `Selector` the resources and selectors of a token's `authorization_details`.
 A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant, always the fourth segment, is `platform` or an Account ID of 16 digits, and the kind the fifth.
-Any other spelling is refused `invalid_argument`, and the refusal says why, `refusal.IdentifierReason`, by the token Permguard names it by, such as `no_tenant` for a text of the form before Permguard IDs.
+Any other spelling is refused `invalid_argument`, and the refusal says why, `refusal.PermguardIdReason`, by the token Permguard names it by, such as `no_tenant` for a text of the form before Permguard IDs.
 A Control or Data Plane's zone and ledger are always in the native resource profile, `profile/native`: another profile, `profile/*`, or none where a zone follows is refused, `invalid_argument` for a reference or a resource and `invalid_selector` for a selector.
 
 ```csharp
-var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/platform/control-plane/billing");
+var billing = PermguardId.Parse("permguard://acme.com/global/eu-west-1/platform/control-plane/billing");
 var ledger = Reference.Of(billing, Tenant.Platform, "delivery", "release-pipeline", "main");
 // permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main
 var selector = Selector.Native("data", "platform");
@@ -335,9 +335,9 @@ The constructors check what the parser checks, and an identifier maps to its SPI
 
 ```csharp
 var scope = new Scope("acme.com", "global", "eu-west-1");
-var workload = Identifier.PoolObject(scope, Tenant.Platform, Name.Parse("default"), ObjectKind.Workload, Name.Parse("billing"));
+var workload = PermguardId.PoolObject(scope, Tenant.Platform, Name.Parse("default"), ObjectKind.Workload, Name.Parse("billing"));
 // permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
-var spiffe = Identifier.Instance(scope, Tenant.Platform, Kind.ControlPlane, Name.Parse("default")).ToSpiffe();
+var spiffe = PermguardId.Instance(scope, Tenant.Platform, Kind.ControlPlane, Name.Parse("default")).ToSpiffe();
 // spiffe://acme.com/global/eu-west-1/platform/control-plane/default
 ```
 

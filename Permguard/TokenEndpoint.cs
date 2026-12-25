@@ -107,7 +107,7 @@ public sealed class TokenEndpoint
                 $"read: ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
         }
         var record = await platform.RecordAsync(cancellationToken).ConfigureAwait(false);
-        var destination = Identifier.Parse(resource);
+        var destination = PermguardId.Parse(resource);
         if (destination.Org != record.Org || destination.Partition != record.Partition)
         {
             // Planes work together only inside one partition: no token is asked toward another.

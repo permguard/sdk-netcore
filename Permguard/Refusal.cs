@@ -59,8 +59,8 @@ public sealed class Refusal : Exception
     /// A Permguard ID, a prefix, a reference, a name, a tenant or a SPIFFE ID that is not in its canonical form:
     /// <c>validation</c>/<c>invalid_argument</c>, for <paramref name="reason"/>.
     /// </summary>
-    internal static Refusal Invalid(string message, IdentifierReason reason) =>
-        new("validation", Codes.InvalidArgument, message) { IdentifierReason = reason };
+    internal static Refusal Invalid(string message, PermguardIdReason reason) =>
+        new("validation", Codes.InvalidArgument, message) { PermguardIdReason = reason };
 
     /// <summary>A token the client does not hold: not the one it asked, or none at all.</summary>
     internal static Refusal NotAuthenticated(string message) => new("authorization", Codes.Unauthenticated, message);
@@ -86,5 +86,5 @@ public sealed class Refusal : Exception
     /// Why a text is not the canonical form it was read as, for a refusal of a Permguard ID, a prefix, a reference, a
     /// name, a tenant or a SPIFFE ID; none for any other refusal.
     /// </summary>
-    public IdentifierReason? IdentifierReason { get; private init; }
+    public PermguardIdReason? PermguardIdReason { get; private init; }
 }

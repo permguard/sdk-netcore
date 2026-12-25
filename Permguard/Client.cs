@@ -62,7 +62,7 @@ public sealed class Client : IAsyncDisposable
         string? resource = null;
         if (options.Resource is not null)
         {
-            var identifier = Identifier.Parse(options.Resource);
+            var identifier = PermguardId.Parse(options.Resource);
             if (identifier.Kind != Kind.DataPlane)
             {
                 throw Refusal.Malformed(Codes.InvalidArgument,

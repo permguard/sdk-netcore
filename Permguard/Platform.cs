@@ -9,7 +9,7 @@ namespace Permguard;
 /// What the client takes from the Platform Plane's document: the org and partition, the Authority Plane, its address
 /// and its issuer.
 /// </summary>
-internal sealed record PlatformRecord(string Org, string Partition, Identifier Authority, Uri AuthorityUrl, string Issuer);
+internal sealed record PlatformRecord(string Org, string Partition, PermguardId Authority, Uri AuthorityUrl, string Issuer);
 
 /// <summary>
 /// The Platform Plane, where every client starts (<c>req1-iam-community.md</c> SDKs, Platform Plane): its document,
@@ -133,7 +133,7 @@ internal sealed class PlatformPlane
                 !root.TryGetProperty("authority", out var authority) || authority.ValueKind != JsonValueKind.Object ||
                 !authority.TryGetProperty("identifier", out var identifier) ||
                 identifier.ValueKind != JsonValueKind.String ||
-                !Identifier.TryParse(identifier.GetString(), out var plane) || plane.Kind != Kind.AuthorityPlane ||
+                !PermguardId.TryParse(identifier.GetString(), out var plane) || plane.Kind != Kind.AuthorityPlane ||
                 plane.Org != org || plane.Partition != partition ||
                 !authority.TryGetProperty("url", out var address) || address.ValueKind != JsonValueKind.String ||
                 !Uri.TryCreate(address.GetString(), UriKind.Absolute, out var url) ||
