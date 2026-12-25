@@ -128,7 +128,7 @@ public sealed class DpopVectorsTests
             var endpoint = new Uri("grpcs" + publicUrl["https".Length..]);
             return GrpcTransport.UrlOf(GrpcTransport.ProofAddress(endpoint), path);
         }
-        if (path == "/authority/v1/token") return TokenSource.TokenUrl(new Uri(publicUrl));
+        if (path == "/authority/v1/token") return TokenEndpoint.TokenUrl(new Uri(publicUrl));
         return HttpTransport.UrlOf(HttpTransport.BaseAddress(new Uri(publicUrl)), path);
     }
 
@@ -146,7 +146,7 @@ public sealed class DpopVectorsTests
             var key = Key(entry);
             if (key is null)
             {
-                // Not produced: the client refuses an Ed25519 attestation before it signs anything.
+                // Not produced: the client refuses an Ed25519 certificate before it signs anything.
                 Assert.Equal("EdDSA", Text(entry["alg"]));
                 AssertEd25519Refused(entry);
                 skipped.Add(Text(entry["alg"]));
@@ -216,7 +216,7 @@ public sealed class DpopVectorsTests
             var key = Key(entry);
             if (key is null)
             {
-                // Not produced: an Ed25519 attestation is refused before any proof is signed.
+                // Not produced: an Ed25519 certificate is refused before any proof is signed.
                 AssertEd25519Refused(entry);
                 notProduced.Add(name);
                 continue;
@@ -362,7 +362,7 @@ public sealed class DpopVectorsTests
         """;
 
     /// <summary>
-    /// The Ed25519 vector key <paramref name="entry"/> as an attestation, its certificate issued by a test authority:
+    /// The Ed25519 vector key <paramref name="entry"/> as a credential's certificate, issued by a test authority:
     /// the client refuses it as a usage error naming Ed25519, before any proof is signed.
     /// </summary>
     private static void AssertEd25519Refused(JsonNode entry)
@@ -376,7 +376,7 @@ public sealed class DpopVectorsTests
         Assert.Equal(Bytes(jwk, "x"), certificate.PublicKey.EncodedKeyValue.RawData);
         // RFC 8410's PKCS#8 of an Ed25519 key: its algorithm, then the 32-byte seed.
         var pkcs8 = Convert.FromHexString("302e020100300506032b657004220420").Concat(Bytes(jwk, "d")).ToArray();
-        var refusal = Assert.Throws<Refusal>(() => Attested.FromPem(Ed25519VectorCertificate,
+        var refusal = Assert.Throws<Refusal>(() => CredentialCertificate.FromPem(Ed25519VectorCertificate,
             PemEncoding.WriteString("PRIVATE KEY", pkcs8), "the eddsa vector"));
         Assert.Equal(("validation", Codes.Usage), (refusal.ErrorClass, refusal.Code));
         Assert.Contains("Ed25519, which .NET does not sign with", refusal.Message);

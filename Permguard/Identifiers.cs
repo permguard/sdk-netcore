@@ -73,7 +73,7 @@ public sealed class Identifier : IEquatable<Identifier>
     public string Kind { get; }
     /// <summary>The tenant of a principal or of a tenant's application; none for any other workload.</summary>
     public string? Tenant { get; }
-    /// <summary><c>identity</c> or <c>service-account</c>, for a principal only.</summary>
+    /// <summary><c>identity</c> or <c>workload</c>, for a principal only.</summary>
     public string? Principal { get; }
     /// <summary>The name; none for the kinds one per partition.</summary>
     public string? Name { get; }
@@ -240,7 +240,7 @@ internal static class Grammar
     private static readonly Regex Label = new(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
     private static readonly Regex CatalogName = new(@"^[a-z][a-z0-9_-]{1,61}[a-z0-9]\z", RegexOptions.CultureInvariant);
     private static readonly Regex RefSegment = new(@"^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
-    private static readonly string[] Principals = ["identity", "service-account"];
+    private static readonly string[] Principals = ["identity", "workload"];
     private static readonly string[] Holders =
         ["authority-plane", "audit-plane", "inventory-plane", "control-plane", "data-plane"];
 

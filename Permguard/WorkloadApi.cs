@@ -12,19 +12,20 @@ using Spiffe = Permguard.Internal.Spiffe;
 namespace Permguard;
 
 /// <summary>
-/// The SPIFFE Workload API, read for an X.509-SVID: the local socket a workload reads its SVIDs from,
+/// The built-in SPIFFE credential: the SPIFFE Workload API, read for an X.509-SVID: the local socket a workload reads its SVIDs from,
 /// <c>unix://</c> and an absolute path, or <c>tcp://</c> and an IP address with its port. It asks
 /// <c>SpiffeWorkloadAPI/FetchX509SVID</c> with the <c>workload.spiffe.io: true</c> metadata every request carries,
 /// takes the SVID its SPIFFE ID names, or the only one, and holds it until half its validity has passed, as SPIRE
-/// rotates it: a new SVID is a new attestation, so a new token and a new connection.
+/// rotates it: a new SVID is a new certificate, so a new token and a new connection. Its token is exchanged at the
+/// token endpoint by the SVID itself (<c>tls_client_auth</c>).
 /// </summary>
-internal sealed class WorkloadApi
+internal sealed class WorkloadApi : ICredential
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private readonly string socket;
     private readonly string? id;
     private readonly object gate = new();
-    private Attested? held;
+    private CredentialCertificate? held;
     private DateTimeOffset renewAt;
 
     internal WorkloadApi(string socket, string? id)
@@ -39,8 +40,17 @@ internal sealed class WorkloadApi
         ? $"the SVID of the Workload API at {socket}"
         : $"the SVID {id} of the Workload API at {socket}";
 
+    public async ValueTask<CredentialCertificate?> CertificateAsync(CancellationToken cancellationToken) =>
+        await CurrentAsync(cancellationToken).ConfigureAwait(false);
+
+    public async ValueTask<ProofKey> ProofKeyAsync(CancellationToken cancellationToken) =>
+        (await CurrentAsync(cancellationToken).ConfigureAwait(false)).ProofKey;
+
+    public async ValueTask<Token> TokenAsync(TokenRequest request, CancellationToken cancellationToken) =>
+        await request.Endpoint.ExchangeCertificateAsync(cancellationToken).ConfigureAwait(false);
+
     /// <summary>The SVID held until half its validity has passed, else read from the socket now.</summary>
-    internal async ValueTask<Attested> CurrentAsync(CancellationToken cancellationToken)
+    internal async ValueTask<CredentialCertificate> CurrentAsync(CancellationToken cancellationToken)
     {
         lock (gate)
         {
@@ -56,7 +66,7 @@ internal sealed class WorkloadApi
         }
     }
 
-    private async Task<Attested> FetchAsync(CancellationToken cancellationToken)
+    private async Task<CredentialCertificate> FetchAsync(CancellationToken cancellationToken)
     {
         using var channel = Channel();
         var client = new Spiffe.SpiffeWorkloadAPI.SpiffeWorkloadAPIClient(channel);
@@ -80,13 +90,13 @@ internal sealed class WorkloadApi
             ? answer.Svids.Count == 1
                 ? answer.Svids[0]
                 : throw Refusal.Usage(
-                    $"{this}: it gives {answer.Svids.Count} SVIDs: name the one to take with Credentials.FromSpiffe(socket, spiffeId)")
+                    $"{this}: it gives {answer.Svids.Count} SVIDs: name the one to take with {Credential.SpiffeIdVariable} or Credential.FromSpiffe(socket, spiffeId)")
             : answer.Svids.FirstOrDefault(svid => svid.SpiffeId == id)
               ?? throw Refusal.Usage($"{this}: it gives no SVID of that SPIFFE ID");
-        var attested = Attested.FromSvid(Certificates(chosen.X509Svid.ToByteArray()), chosen.X509SvidKey.ToByteArray(),
+        var shown = CredentialCertificate.FromSvid(Certificates(chosen.X509Svid.ToByteArray()), chosen.X509SvidKey.ToByteArray(),
             ToString());
-        return attested.Identifier == chosen.SpiffeId
-            ? attested
+        return shown.ClientId == chosen.SpiffeId
+            ? shown
             : throw Refusal.Usage($"{this}: the SVID's URI SAN is not the SPIFFE ID the Workload API names it by");
     }
 
@@ -136,6 +146,19 @@ internal sealed class WorkloadApi
             throw Refusal.Usage($"{this}: the SVID's certificates do not read: {error.Message}", error);
         }
         return certificates;
+    }
+
+    /// <summary>
+    /// The Workload API's socket: <paramref name="given"/>, else <c>SPIFFE_ENDPOINT_SOCKET</c> as
+    /// <paramref name="variable"/> reads it; refused <c>usage</c> when neither names one.
+    /// </summary>
+    internal static string Socket(string? given, Func<string, string?> variable)
+    {
+        var socket = string.IsNullOrWhiteSpace(given) ? variable(Credential.SpiffeEndpointSocketVariable) : given;
+        return string.IsNullOrWhiteSpace(socket)
+            ? throw Refusal.Usage(
+                $"an SVID is read from the Workload API: its socket, or {Credential.SpiffeEndpointSocketVariable}")
+            : socket;
     }
 
     /// <summary>A Workload API address: <c>unix://</c> and an absolute path, or <c>tcp://</c> and an IP address with its port.</summary>

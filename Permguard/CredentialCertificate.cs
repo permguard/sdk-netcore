@@ -12,15 +12,28 @@ using System.Text;
 namespace Permguard;
 
 /// <summary>
-/// An attestation as read now: the certificate with the key it was issued for, the chain after it, and what a token is
-/// bound to: <c>cnf.x5t#S256</c>, the SHA-256 of the certificate in DER, or <c>cnf.jkt</c>, its key's thumbprint. The
-/// identifier is its one URI SAN, the <c>client_id</c> at the token endpoint. Never printed: it holds a private key.
+/// A credential's certificate as it holds now (<c>req1-iam-community.md</c> SDKs): the certificate with its private key,
+/// the intermediates up to its Identity Source's CA after it, and what a token is bound to: <c>cnf.x5t#S256</c>, the
+/// SHA-256 of the certificate in DER, or <c>cnf.jkt</c>, its key's thumbprint. Its <c>client_id</c> at the token
+/// endpoint is the Permguard ID its one <c>permguard://</c> URI SAN names, or an X.509-SVID's SPIFFE ID; a certificate
+/// an external PKI names by its own names, a URI or a DNS name its Identity Source's rules map, names none and is sent
+/// without one (<c>req1-iam-community.md</c> An external PKI, 5. Exchange it for a token, step 4); one naming two
+/// Permguard IDs is refused <c>usage</c>. Never printed: it holds a private key.
 /// </summary>
-internal sealed class Attested
+public sealed class CredentialCertificate
 {
-    private Attested(string identifier, X509Certificate2 certificate, X509Certificate2Collection chain, string digest)
+    /// <summary>
+    /// The certificate <paramref name="certificate"/>, with its private key (EC P-256, P-384 or RSA), and the
+    /// intermediates <paramref name="chain"/> sent after it.
+    /// </summary>
+    public CredentialCertificate(X509Certificate2 certificate, X509Certificate2Collection? chain = null)
+        : this(ClientIdOf(WithKey(certificate), "the certificate"), Usable(certificate), chain ?? [], DigestOf(certificate, chain))
     {
-        Identifier = identifier;
+    }
+
+    private CredentialCertificate(string? clientId, X509Certificate2 certificate, X509Certificate2Collection chain, string digest)
+    {
+        ClientId = clientId;
         Certificate = certificate;
         Chain = chain;
         Digest = digest;
@@ -30,12 +43,16 @@ internal sealed class Attested
         Context = SslStreamCertificateContext.Create(certificate, chain, offline: true);
     }
 
-    /// <summary>The identifier its one URI SAN names: the <c>client_id</c> at the token endpoint.</summary>
-    internal string Identifier { get; }
     /// <summary>The certificate, with its private key.</summary>
-    internal X509Certificate2 Certificate { get; }
-    /// <summary>The certificates after it, as the file or the SVID holds them.</summary>
-    internal X509Certificate2Collection Chain { get; }
+    public X509Certificate2 Certificate { get; }
+    /// <summary>The certificates after it, up to its Identity Source's CA.</summary>
+    public X509Certificate2Collection Chain { get; }
+    /// <summary>
+    /// The <c>client_id</c> at the token endpoint: the Permguard ID its one <c>permguard://</c> URI SAN names, or an
+    /// X.509-SVID's SPIFFE ID; none for a certificate an external PKI names by its own names, which its Identity
+    /// Source's rules map.
+    /// </summary>
+    internal string? ClientId { get; }
     /// <summary>What a TLS handshake shows.</summary>
     internal SslStreamCertificateContext Context { get; }
     /// <summary>The SHA-256 of the certificate in DER, base64url: what <c>cnf.x5t#S256</c> names.</summary>
@@ -44,14 +61,63 @@ internal sealed class Attested
     internal ProofKey ProofKey { get; }
     /// <summary>When the certificate stops being valid: no token outlives it.</summary>
     internal DateTimeOffset NotAfter { get; }
-    /// <summary>The SHA-256 of what it was read from: another digest is another attestation.</summary>
+    /// <summary>The SHA-256 of what it was read from: another digest is another certificate.</summary>
     internal string Digest { get; }
 
+    /// <summary>Never the key: the certificate's subject.</summary>
+    public override string ToString() => $"the certificate {Certificate.Subject}";
+
+    private static X509Certificate2 WithKey(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        return certificate.HasPrivateKey
+            ? certificate
+            : throw Refusal.Usage("a credential's certificate comes with its private key");
+    }
+
+    private static string DigestOf(X509Certificate2 certificate, X509Certificate2Collection? chain) =>
+        Convert.ToHexString(SHA256.HashData(
+            certificate.RawData.Concat((chain ?? []).Cast<X509Certificate2>().SelectMany(next => next.RawData)).ToArray()));
+
     /// <summary>
-    /// The attestation of the PEM texts of a certificate, the chain after it, and its key (PKCS#8, SEC1 or PKCS#1):
-    /// its one URI SAN an identifier in canonical form, the key the certificate's.
+    /// The <c>client_id</c> a certificate is asked a token with: its one <c>permguard://</c> URI SAN, the Permguard ID
+    /// it names, in canonical form; an X.509-SVID's SPIFFE ID, its one URI SAN; none for a certificate an external PKI
+    /// names by its own names, a URI or a DNS name the rules of its Identity Source map. Two Permguard IDs are refused
+    /// <c>usage</c>: a credential proves one.
     /// </summary>
-    internal static Attested FromPem(string chainPem, string keyPem, string source)
+    private static string? ClientIdOf(X509Certificate2 certificate, string source)
+    {
+        var uris = UriNames(certificate);
+        var named = uris.Where(uri => uri.StartsWith(Permguard.Identifier.Scheme, StringComparison.Ordinal)).ToList();
+        if (named.Count > 1)
+            throw Refusal.Usage($"{source}: the certificate names {named.Count} Permguard IDs as URI SANs: a credential proves one");
+        if (named.Count == 1)
+        {
+            return Permguard.Identifier.TryParse(named[0], out _)
+                ? named[0]
+                : throw Refusal.Usage(
+                    $"{source}: the certificate's URI SAN '{Grammar.Shown(named[0])}' is no workload identifier in canonical form");
+        }
+        return uris.Count == 1 && uris[0].StartsWith("spiffe://", StringComparison.Ordinal) ? uris[0] : null;
+    }
+
+    /// <summary>
+    /// The certificate of <paramref name="chainPem"/>, the certificate first and its intermediates after it, and
+    /// <paramref name="keyPem"/>, its unencrypted private key: at most one Permguard ID as a URI SAN, a workload
+    /// identifier, and its own key; anything else is refused <c>usage</c>. Where the PEM comes from is the caller's.
+    /// </summary>
+    public static CredentialCertificate FromPem(string chainPem, string keyPem)
+    {
+        ArgumentNullException.ThrowIfNull(chainPem);
+        ArgumentNullException.ThrowIfNull(keyPem);
+        return FromPem(chainPem, keyPem, "the certificate");
+    }
+
+    /// <summary>
+    /// The certificate of the PEM texts of a certificate, the chain after it, and its key (PKCS#8, SEC1 or PKCS#1):
+    /// its Permguard ID, when it names one, an identifier in canonical form, the key the certificate's.
+    /// </summary>
+    internal static CredentialCertificate FromPem(string chainPem, string keyPem, string source)
     {
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(chainPem + "\n" + keyPem)));
         var certificates = new X509Certificate2Collection();
@@ -76,20 +142,14 @@ internal sealed class Attested
         {
             throw Refusal.Usage($"{source}: the key does not read, or is not the certificate's: {error.Message}", error);
         }
-        var identifier = OneUri(leaf, source);
-        if (!Permguard.Identifier.TryParse(identifier, out _))
-        {
-            throw Refusal.Usage(
-                $"{source}: the certificate's URI SAN '{Grammar.Shown(identifier)}' is no workload identifier in canonical form");
-        }
-        return new Attested(identifier, Usable(leaf), Rest(certificates), digest);
+        return new CredentialCertificate(ClientIdOf(leaf, source), Usable(leaf), Rest(certificates), digest);
     }
 
     /// <summary>
-    /// The attestation of an X.509-SVID: its certificates in DER, the SVID first, and its key in PKCS#8 DER. Its
+    /// The certificate of an X.509-SVID: its certificates in DER, the SVID first, and its key in PKCS#8 DER. Its
     /// identifier is its one URI SAN, the SPIFFE ID the Authority Plane maps.
     /// </summary>
-    internal static Attested FromSvid(IReadOnlyList<byte[]> chain, byte[] pkcs8, string source)
+    internal static CredentialCertificate FromSvid(IReadOnlyList<byte[]> chain, byte[] pkcs8, string source)
     {
         var digest = Convert.ToHexString(SHA256.HashData(chain.SelectMany(der => der).Concat(pkcs8).ToArray()));
         X509Certificate2 leaf;
@@ -117,7 +177,7 @@ internal sealed class Attested
         {
             throw Refusal.Usage($"{source}: the SVID or its key does not read: {error.Message}", error);
         }
-        return new Attested(OneUri(leaf, source), Usable(leaf), Rest(certificates), digest);
+        return new CredentialCertificate(OneUri(leaf, source), Usable(leaf), Rest(certificates), digest);
     }
 
     private static X509Certificate2Collection Rest(X509Certificate2Collection certificates)
@@ -145,7 +205,7 @@ internal sealed class Attested
         return uris.Count == 1
             ? uris[0]
             : throw Refusal.Usage(
-                $"{source}: the certificate holds {uris.Count} URI SANs: an attestation holds exactly one, the workload's identifier");
+                $"{source}: the certificate holds {uris.Count} URI SANs: a credential's holds exactly one, the identifier it proves");
     }
 
     /// <summary>The URI entries of a certificate's Subject Alternative Name (RFC 5280, section 4.2.1.6).</summary>
@@ -174,7 +234,7 @@ internal sealed class Attested
 }
 
 /// <summary>
-/// The files a credential is read from: at most 1 MiB, read whole. A private key or a secret key file is its owner's
+/// The files a credential is read from: at most 1 MiB, read whole. A private key or a JWT file is its owner's
 /// (<c>req1-iam-community.md</c> The key is the identity): a file anybody else may read is refused, on Unix by its
 /// mode, on Windows by its access list.
 /// </summary>
@@ -186,8 +246,8 @@ internal static class CredentialFiles
     internal static string ReadPublic(string path, string what) => Read(path, what);
 
     /// <summary>
-    /// The text of <paramref name="path"/>, a secret key file or a private key, read as the Permguard CLI reads its
-    /// secret key file, in its words (The key is the identity, SEC-015): the reader's own file, named, not linked to,
+    /// The text of <paramref name="path"/>, a private key or a JWT file, read as the Permguard CLI reads its
+    /// credential's files, in its words (The key is the identity, SEC-015): the reader's own file, named, not linked to,
     /// that nobody else may read (<c>chmod 600</c>); or a file root owns that its group may only read
     /// (<c>chmod 440</c>), as an orchestrator mounts a secret for a process that is not root. On Windows, a file named,
     /// not linked to, whose access list grants nothing to anybody but the reader's user, SYSTEM and the Administrators,

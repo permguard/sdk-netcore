@@ -50,8 +50,8 @@ internal sealed class TlsTrust
 
     /// <summary>
     /// Refuses an authority whose name constraints state a URI subtree, permitted or excluded, naming the DNS form to
-    /// use (<c>req1-iam-community.md</c> Attestation, 1. Create the CA, as the server's own check): a TLS client
-    /// refuses every certificate with a URI SAN under a URI subtree, so no Plane serving its attestation could be
+    /// use (<c>req1-iam-community.md</c> Credentials, 1. Create the CA, as the server's own check): a TLS client
+    /// refuses every certificate with a URI SAN under a URI subtree, so no Plane serving its credential could be
     /// reached. Never stripped, never skipped.
     /// </summary>
     internal static void CheckNoUriSubtree(string caFile, X509Certificate2 certificate)
@@ -69,7 +69,7 @@ internal sealed class TlsTrust
         {
             throw Refusal.Usage($"the CA file {caFile}: `{certificate.Subject}` constrains URI names, which TLS clients " +
                 "cannot verify: every certificate with a URI SAN under it is refused, so no Plane serving its " +
-                "attestation could be reached; limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`");
+                "credential could be reached; limit the CA with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`");
         }
     }
 
@@ -101,10 +101,10 @@ internal sealed class TlsTrust
     }
 
     /// <summary>
-    /// The options of a handshake with <paramref name="host"/>, showing <paramref name="attested"/> when there is one,
+    /// The options of a handshake with <paramref name="host"/>, showing <paramref name="shown"/> when there is one,
     /// and checking that the server is <paramref name="expected"/> when it is named.
     /// </summary>
-    internal SslClientAuthenticationOptions Options(string host, Attested? attested, string? expected)
+    internal SslClientAuthenticationOptions Options(string host, CredentialCertificate? shown, string? expected)
     {
         var options = new SslClientAuthenticationOptions
         {
@@ -112,7 +112,7 @@ internal sealed class TlsTrust
             RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
                 Trusted(certificate, chain, errors, expected),
         };
-        if (attested is not null) options.ClientCertificateContext = attested.Context;
+        if (shown is not null) options.ClientCertificateContext = shown.Context;
         return options;
     }
 
@@ -138,7 +138,7 @@ internal sealed class TlsTrust
             }
             if (!chain.Build(certificate)) return false;
         }
-        if (expected is null || Attested.UriNames(certificate).Contains(expected, StringComparer.Ordinal)) return true;
+        if (expected is null || CredentialCertificate.UriNames(certificate).Contains(expected, StringComparer.Ordinal)) return true;
         // A server reached that is not the Plane named: told apart from one not reached (D-WP27-1).
         throw new IdentityMismatchException($"the server is not {expected}: its certificate names no such URI SAN");
     }
@@ -190,10 +190,10 @@ internal sealed class TlsTrust
     }
 
     /// <summary>
-    /// A handler whose connections show <paramref name="attested"/> and check the server as this trust says. It
+    /// A handler whose connections show <paramref name="shown"/> and check the server as this trust says. It
     /// connects to the server itself: no proxy of the environment stands between the client and the listener whose
-    /// profile, attestation and DPoP nonce a connection carries (D-WP27-7).
+    /// profile, certificate and DPoP nonce a connection carries (D-WP27-7).
     /// </summary>
-    internal SocketsHttpHandler Handler(string host, Attested? attested, string? expected) =>
-        new() { SslOptions = Options(host, attested, expected), UseProxy = false };
+    internal SocketsHttpHandler Handler(string host, CredentialCertificate? shown, string? expected) =>
+        new() { SslOptions = Options(host, shown, expected), UseProxy = false };
 }

@@ -30,7 +30,7 @@ internal sealed class TestPki : IDisposable
     internal TestPki(byte[]? nameConstraints = null)
     {
         Directory = System.IO.Directory.CreateTempSubdirectory("pg-sdk-").FullName;
-        var request = new CertificateRequest("CN=test attestation CA", caKey, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest("CN=test credential CA", caKey, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
         if (nameConstraints is not null) request.CertificateExtensions.Add(new X509Extension("2.5.29.30", nameConstraints, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
@@ -62,15 +62,16 @@ internal sealed class TestPki : IDisposable
     }
 
     /// <summary>
-    /// An attestation of <paramref name="uris"/>, its certificate and PKCS#8 key written to <paramref name="name"/>.pem and
+    /// A credential's certificate of <paramref name="uris"/>, its certificate and PKCS#8 key written to <paramref name="name"/>.pem and
     /// <paramref name="name"/>.key, the key readable by its owner only; RSA when <paramref name="rsa"/>, else EC
     /// <paramref name="curve"/>.
     /// </summary>
-    internal (string Certificate, string Key) Attestation(string name, string[] uris, ECCurve? curve = null,
-        bool rsa = false, DateTimeOffset? notAfter = null)
+    internal (string Certificate, string Key) CertificateFor(string name, string[] uris, ECCurve? curve = null,
+        bool rsa = false, DateTimeOffset? notAfter = null, string[]? dns = null)
     {
         var names = new SubjectAlternativeNameBuilder();
         foreach (var uri in uris) names.AddUri(new Uri(uri));
+        foreach (var host in dns ?? []) names.AddDnsName(host);
         AsymmetricAlgorithm key = rsa ? RSA.Create(2048) : ECDsa.Create(curve ?? ECCurve.NamedCurves.nistP256);
         var certificate = Issue($"CN={name}", key, names, new OidCollection { new("1.3.6.1.5.5.7.3.2") },
             notAfter ?? DateTimeOffset.UtcNow.AddDays(30));
@@ -119,7 +120,7 @@ internal sealed class TestPki : IDisposable
 }
 
 /// <summary>What a fake Authority Plane was asked.</summary>
-internal sealed record TokenAsk(string? ClientId, string? Resource, string? BasicUser, string? ProofJkt, string? ProofNonce,
+internal sealed record TokenAsk(string? ClientId, string? Resource, string? Assertion, string? ProofJkt, string? ProofNonce,
     string? CertificateX5t);
 
 /// <summary>What a fake Data Plane was sent.</summary>
@@ -136,6 +137,10 @@ internal sealed class FakePermguard : IAsyncDisposable
 {
     internal const string Resource = "permguard://localhost/global/local/data-plane/dp-01";
     internal const string AuthorityIdentifier = "permguard://localhost/global/local/authority-plane";
+    /// <summary>What the lab's source maps an external PKI's certificate to, named by the PKI's own names alone.</summary>
+    internal const string Mapped = "permguard://localhost/global/local/authority-plane/tenants/application/identity/orders";
+    internal const string Workload = "permguard://localhost/global/local/authority-plane/tenants/application/workload/billing";
+    private const string JwtBearer = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
     private readonly WebApplication application;
     private string nonce = "n-1";
 
@@ -156,18 +161,22 @@ internal sealed class FakePermguard : IAsyncDisposable
     internal long Lifetime { get; set; } = 600;
     /// <summary>Whether `/token` asks a nonce of a proof.</summary>
     internal bool TokenNeedsNonce { get; set; }
-    /// <summary>Whether `/token` refuses a bearer ask `invalid_dpop_proof`, as under `regulated`.</summary>
-    internal bool BearerNeedsProof { get; set; }
+    /// <summary>The client assertions admitted: one presented again is refused, as a spent JWT is.</summary>
+    internal ConcurrentDictionary<string, bool> Spent { get; } = new();
     /// <summary>Whether the Data Plane refuses every proof for its nonce.</summary>
     internal bool AlwaysNewNonce { get; set; }
     /// <summary>Whether `/token` answers at all.</summary>
     internal bool AuthorityDown { get; set; }
+    /// <summary>Whether `/token` refuses every credential, <c>invalid_client</c>, as for a suspended identity.</summary>
+    internal bool AuthorityRefuses { get; set; }
     /// <summary>A change to the token's claims, to issue what was not asked.</summary>
     internal Action<JsonObject>? Tamper { get; set; }
     /// <summary>Overrides of the token answer's `token_type`.</summary>
     internal string? TokenType { get; set; }
     /// <summary>The Authority Plane the Platform Plane's document names.</summary>
     internal string DocumentAuthority { get; set; } = AuthorityIdentifier;
+    /// <summary>The address of the Authority Plane the Platform Plane's document names, when not this one's.</summary>
+    internal string? DocumentUrl { get; set; }
 
     internal static async Task<FakePermguard> StartAsync(TestPki pki, bool mtls, string? serverUri = null)
     {
@@ -223,7 +232,8 @@ internal sealed class FakePermguard : IAsyncDisposable
         platform = "permguard://localhost/global/local/platform-plane",
         org = "localhost",
         partition = "global",
-        authority = new { identifier = DocumentAuthority, url = Platform, issuer = Issuer },
+        infrastructure = new { sources = new[] { new { name = "local", kind = "x509" } } },
+        authority = new { identifier = DocumentAuthority, url = DocumentUrl ?? Platform, issuer = Issuer },
         audit = new { identifier = "permguard://localhost/global/local/audit-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         inventory = new { identifier = "permguard://localhost/global/local/inventory-plane", peer = Platform, url = Platform, history = Array.Empty<object>() },
         digest = "sha256:" + new string('0', 64),
@@ -232,11 +242,17 @@ internal sealed class FakePermguard : IAsyncDisposable
     private async Task<IResult> TokenAsync(HttpContext context)
     {
         if (AuthorityDown) return Results.StatusCode(503);
+        if (AuthorityRefuses) return Results.Json(new { error = "invalid_client" }, statusCode: 401);
         var form = await context.Request.ReadFormAsync();
         var certificate = await context.Connection.GetClientCertificateAsync();
-        string? basicUser = null;
-        if (context.Request.Headers.Authorization.ToString() is { Length: > 6 } basic && basic.StartsWith("Basic "))
-            basicUser = Encoding.UTF8.GetString(Convert.FromBase64String(basic[6..])).Split(':')[0];
+        if (context.Request.Headers.Authorization.Count != 0)
+            return Results.Json(new { error = "invalid_request", error_description = "no secret in a header" }, statusCode: 400);
+        var assertion = form["client_assertion"].FirstOrDefault();
+        if (assertion is not null && (form["client_assertion_type"].FirstOrDefault() != JwtBearer || certificate is not null ||
+                                      form["client_id"].Count != 0))
+        {
+            return Results.Json(new { error = "invalid_request", error_description = "a client authenticates once" }, statusCode: 400);
+        }
         string? jkt = null, proofNonce = null;
         if (context.Request.Headers["DPoP"].ToString() is { Length: > 0 } proof)
         {
@@ -248,14 +264,23 @@ internal sealed class FakePermguard : IAsyncDisposable
             }
         }
         var x5t = certificate is null ? null : Base64Url.Encode(SHA256.HashData(certificate.RawData));
-        Asks.Enqueue(new TokenAsk(form["client_id"].FirstOrDefault(), form["resource"].FirstOrDefault(), basicUser, jkt,
+        Asks.Enqueue(new TokenAsk(form["client_id"].FirstOrDefault(), form["resource"].FirstOrDefault(), assertion, jkt,
             proofNonce, x5t));
-        if (BearerNeedsProof && jkt is null && certificate is null)
-            return Results.Json(new { error = "invalid_dpop_proof", error_description = "an access key's token is bound to a key" }, statusCode: 400);
+        if (assertion is not null && jkt is null)
+            return Results.Json(new { error = "invalid_dpop_proof", error_description = "a JWT's token is bound to the caller's key" }, statusCode: 400);
+        if (assertion is not null && !Spent.TryAdd(assertion, true))
+            return Results.Json(new { error = "invalid_client" }, statusCode: 401);
+        if (assertion is null && certificate is null)
+            return Results.Json(new { error = "invalid_client" }, statusCode: 401);
+        // A client_id, when sent, is a URI SAN of the certificate; without one, an external PKI's certificate, the
+        // lab's source maps the PKI's own names to Mapped.
+        var clientId = form["client_id"].FirstOrDefault();
+        if (assertion is null && clientId is not null && !CredentialCertificate.UriNames(certificate!).Contains(clientId))
+            return Results.Json(new { error = "invalid_client" }, statusCode: 401);
         var claims = new JsonObject
         {
             ["iss"] = Issuer,
-            ["sub"] = form["client_id"].FirstOrDefault() ?? basicUser,
+            ["sub"] = assertion is null ? clientId ?? Mapped : Workload,
             ["aud"] = form["resource"].FirstOrDefault(),
             ["exp"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + Lifetime,
             ["jti"] = Guid.NewGuid().ToString(),
@@ -294,7 +319,8 @@ internal sealed class FakePermguard : IAsyncDisposable
         }
         var x5t = certificate is null ? null : Base64Url.Encode(SHA256.HashData(certificate.RawData));
         Calls.Enqueue(new DataCall(transport, scheme, claims, jkt, proofNonce, x5t));
-        if (scheme == "Bearer" && claims?["cnf"]?["x5t#S256"]?.GetValue<string>() is { } bound && bound != x5t)
+        // A bearer travels beside the certificate it is bound to: there is no other.
+        if (scheme == "Bearer" && (x5t is null || claims?["cnf"]?["x5t#S256"]?.GetValue<string>() != x5t))
             return (401, "unauthenticated");
         return (200, null);
     }
@@ -303,7 +329,7 @@ internal sealed class FakePermguard : IAsyncDisposable
     {
         var certificate = await context.Connection.GetClientCertificateAsync();
         var (status, code) = Check("http", context.Request.Headers.Authorization.ToString(),
-            context.Request.Headers["DPoP"].FirstOrDefault(), $"https://127.0.0.1:{Data}/access/v1/evaluation", certificate);
+            context.Request.Headers["DPoP"].FirstOrDefault(), $"https://{context.Request.Host}/access/v1/evaluation", certificate);
         context.Response.Headers["DPoP-Nonce"] = nonce;
         if (status != 200)
         {

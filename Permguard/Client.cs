@@ -7,8 +7,9 @@ namespace Permguard;
 
 /// <summary>
 /// A client for the native, stateless Permguard PDP v1 interface of one Data Plane. With
-/// <see cref="ClientOptions.Credentials"/> it gets its token for <see cref="ClientOptions.Resource"/> at the Authority
-/// Plane the Platform Plane names, and renews it before it expires.
+/// <see cref="ClientOptions.Credential"/> it asks the credential for a token for <see cref="ClientOptions.Resource"/>,
+/// bound as the listener asks; a built-in credential gets it at the Authority Plane the Platform Plane names. The client
+/// renews it before it expires.
 /// </summary>
 public sealed class Client : IAsyncDisposable
 {
@@ -36,7 +37,7 @@ public sealed class Client : IAsyncDisposable
                                                         name.Equals("dpop", StringComparison.OrdinalIgnoreCase)) is { } header)
         {
             throw Refusal.Usage(
-                $"the header {header} is the credential's: name the credential with ClientOptions.Credentials");
+                $"the header {header} is the credential's: name the credential with ClientOptions.Credential");
         }
 
         timeout = options.Timeout;
@@ -47,15 +48,15 @@ public sealed class Client : IAsyncDisposable
     }
 
     /// <summary>
-    /// What the client shows and sends: one credential, presented only over TLS; with an access key, a certificate or
-    /// an SVID, tokens for the Data Plane the caller names, asked at the Authority Plane the Platform Plane names.
+    /// What the client shows and sends: one credential, presented only over TLS, and the tokens it gives for the Data
+    /// Plane the caller names.
     /// </summary>
     private static Caller CallerOf(Uri endpoint, bool tls, ClientOptions options)
     {
         if (options.GrpcChannelOptions?.HttpHandler is not null || options.GrpcChannelOptions?.HttpClient is not null)
         {
             throw Refusal.Usage(
-                "the client makes every connection itself, to show its attestation and check the server: give no HttpHandler or HttpClient in GrpcChannelOptions");
+                "the client makes every connection itself, to show its certificate and check the server: give no HttpHandler or HttpClient in GrpcChannelOptions");
         }
         var trust = new TlsTrust(options.CaFile);
         string? resource = null;
@@ -69,8 +70,8 @@ public sealed class Client : IAsyncDisposable
             }
             resource = identifier.ToString();
         }
-        var credentials = options.Credentials;
-        if (credentials is not null && !tls)
+        var credential = options.Credential;
+        if (credential is not null && !tls)
         {
             throw Refusal.Usage("a credential is presented only over TLS: the endpoint is https:// or grpcs://");
         }
@@ -80,54 +81,17 @@ public sealed class Client : IAsyncDisposable
                 "the Data Plane's identifier is checked on its TLS certificate: name ClientOptions.Resource and an https:// or grpcs:// endpoint");
         }
         TokenSource? tokens = null;
-        switch (credentials)
+        if (credential is not null)
         {
-            case AccessKeyCredentials or AttestationCredentials:
-                if (resource is null)
-                {
-                    throw Refusal.Usage(
-                        "a token is asked for the Data Plane the caller names: set ClientOptions.Resource to its identifier");
-                }
-                var platform = options.PlatformEndpoint ?? Variable(PlatformPlane.EndpointVariable) ??
-                    throw Refusal.Usage(
-                        $"the token is asked at the Authority Plane the Platform Plane names: set ClientOptions.PlatformEndpoint or {PlatformPlane.EndpointVariable}");
-                tokens = new TokenSource(credentials, resource, new PlatformPlane(platform, trust), trust);
-                break;
-            case TokenCredentials token:
-                CheckGivenToken(token.Token, resource);
-                break;
+            if (resource is null)
+            {
+                throw Refusal.Usage(
+                    "a token is asked for the Data Plane the caller names: set ClientOptions.Resource to its identifier");
+            }
+            var platform = options.PlatformEndpoint ?? Variable(PlatformPlane.EndpointVariable);
+            tokens = new TokenSource(credential, resource, platform is null ? null : new PlatformPlane(platform, trust), trust);
         }
-        return new Caller(endpoint, credentials, tokens, trust, options.ExpectIdentifier ? resource : null);
-    }
-
-    /// <summary>
-    /// Refuses a given token that is not an access key's bearer for <paramref name="resource"/>, which is required:
-    /// an access token (<c>typ</c> <c>at+jwt</c>), bound to no key (no <c>cnf</c>), whose <c>aud</c> is the resource;
-    /// refused before anything is sent, as in every Permguard SDK.
-    /// </summary>
-    private static void CheckGivenToken(string token, string? resource)
-    {
-        if (resource is null)
-        {
-            throw Refusal.Usage(
-                "a given token is a bearer for one Data Plane: set ClientOptions.Resource, against which its audience is checked before it is sent");
-        }
-        if (Jwt.Header(token) is not { } header || Jwt.Claims(token) is not { } claims ||
-            !header.TryGetProperty("typ", out var type) || type.ValueKind != System.Text.Json.JsonValueKind.String ||
-            type.GetString() != "at+jwt")
-        {
-            throw Refusal.Usage("the token given is not an access token, a JWT of `typ` at+jwt");
-        }
-        if (claims.TryGetProperty("cnf", out _))
-        {
-            throw Refusal.Usage(
-                "the token given is bound to a key (`cnf`): only an access key's bearer is given; a credential with a key gets its own tokens");
-        }
-        if (!claims.TryGetProperty("aud", out var aud) || aud.ValueKind != System.Text.Json.JsonValueKind.String ||
-            aud.GetString() != resource)
-        {
-            throw Refusal.Usage($"the token given is not for {resource}: its `aud` names another destination");
-        }
+        return new Caller(endpoint, credential, tokens, trust, options.ExpectIdentifier ? resource : null);
     }
 
     private static string? Variable(string name) =>
