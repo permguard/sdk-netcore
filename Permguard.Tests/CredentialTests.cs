@@ -19,7 +19,7 @@ namespace Permguard.Tests;
 /// </summary>
 public sealed class CredentialTests : IDisposable
 {
-    private const string Developer = "permguard://localhost/global/local/authority-plane/tenants/application/identity/developer";
+    private const string Developer = "permguard://cluster.local/global/default/authority-plane/tenants/application/identity/developer";
     private readonly TestPki pki = new();
 
     public void Dispose() => pki.Dispose();
@@ -153,7 +153,7 @@ public sealed class CredentialTests : IDisposable
             Assert.Equal((clientId, X5t(certificate)), (ask.ClientId, ask.CertificateX5t));
             Assert.Equal(index + 1, fake.Asks.Count);
         }
-        var (two, twoKey) = pki.CertificateFor("two-given", [Developer, "permguard://localhost/global/local/application/orders"]);
+        var (two, twoKey) = pki.CertificateFor("two-given", [Developer, "permguard://cluster.local/global/default/application/orders"]);
         using var withKey = X509Certificate2.CreateFromPemFile(two, twoKey);
         Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(() => new CredentialCertificate(withKey)).Detail);
     }
@@ -195,7 +195,7 @@ public sealed class CredentialTests : IDisposable
         var credential = Credential.FromFiles(certificate, key);
         var tampers = new (string Why, Action<JsonObject>? Tamper, string? Type)[]
         {
-            ("another destination", claims => claims["aud"] = "permguard://localhost/global/local/data-plane/dp-02", null),
+            ("another destination", claims => claims["aud"] = "permguard://cluster.local/global/default/data-plane/dp-02", null),
             ("another issuer", claims => claims["iss"] = "https://elsewhere:8443", null),
             ("another key", claims => claims["cnf"] = new JsonObject { ["jkt"] = "another" }, null),
             ("a bearer where a DPoP one was asked", claims => claims.Remove("cnf"), null),
@@ -360,7 +360,7 @@ public sealed class CredentialTests : IDisposable
             await using var client = ClientOf(fake, "https", credential, expect: true);
             Assert.True((await client.EvaluateAsync(Ask())).Decision);
         }
-        await using (var fake = await FakePermguard.StartAsync(pki, mtls: false, "permguard://localhost/global/local/data-plane/dp-02"))
+        await using (var fake = await FakePermguard.StartAsync(pki, mtls: false, "permguard://cluster.local/global/default/data-plane/dp-02"))
         {
             foreach (var scheme in new[] { "https", "grpcs" })
             {
@@ -424,7 +424,7 @@ public sealed class CredentialTests : IDisposable
         Assert.All(fake.Calls, call => Assert.Equal(("DPoP", jkt, "given"),
             (call.Scheme, call.ProofJkt, call.Claims!["jti"]!.GetValue<string>())));
         var elsewhere = Credential.FromToken(
-            AccessToken($$"""{"jkt":"{{jkt}}"}""", 600, "permguard://localhost/global/local/data-plane/dp-02"), ProofKey.Of(key));
+            AccessToken($$"""{"jkt":"{{jkt}}"}""", 600, "permguard://cluster.local/global/default/data-plane/dp-02"), ProofKey.Of(key));
         var expired = Credential.FromToken(AccessToken($$"""{"jkt":"{{jkt}}"}""", -5), ProofKey.Of(key));
         foreach (var (credential, code) in new[] { (elsewhere, Codes.Usage), (expired, Codes.Unauthenticated) })
         {
@@ -504,7 +504,7 @@ public sealed class CredentialTests : IDisposable
             Assert.Equal((Codes.Usage, "the token given names no `aud`, the one Plane it is for: a string, or an array of one"),
                 (refusal.Code, refusal.Detail));
         }
-        var other = "permguard://localhost/global/local/data-plane/dp-02";
+        var other = "permguard://cluster.local/global/default/data-plane/dp-02";
         var elsewhere = Assert.Throws<Refusal>(() => Credential.FromToken(listed, ProofKey.Of(key))
             .TokenAsync(new TokenRequest(other, TokenBinding.Dpop, null!), CancellationToken.None).AsTask().GetAwaiter().GetResult());
         Assert.Equal((Codes.Usage, $"the token given is not for {other}: its `aud` names another destination"),
@@ -743,11 +743,11 @@ public sealed class CredentialTests : IDisposable
     [Fact]
     public async Task CredentialFilesAreCheckedBeforeAnythingIsSent()
     {
-        var (two, twoKey) = pki.CertificateFor("two", [Developer, "permguard://localhost/global/local/application/orders"]);
+        var (two, twoKey) = pki.CertificateFor("two", [Developer, "permguard://cluster.local/global/default/application/orders"]);
         Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(() => Credential.FromFiles(two, twoKey)).Detail);
         Assert.Contains("names 2 Permguard IDs", Assert.Throws<Refusal>(
             () => CredentialCertificate.FromPem(File.ReadAllText(two), File.ReadAllText(twoKey))).Detail);
-        var (malformed, malformedKey) = pki.CertificateFor("malformed", ["permguard://localhost/global/local/Not-Canonical"]);
+        var (malformed, malformedKey) = pki.CertificateFor("malformed", ["permguard://cluster.local/global/default/Not-Canonical"]);
         Assert.Contains("canonical form", Assert.Throws<Refusal>(() => Credential.FromFiles(malformed, malformedKey)).Detail);
         // An SVID written to files names its SPIFFE ID, its client_id, as the Workload API's.
         var (spiffe, spiffeKey) = pki.CertificateFor("spiffe", ["spiffe://localhost/ns/x/sa/y"]);
@@ -914,7 +914,7 @@ public sealed class CredentialTests : IDisposable
     public async Task APlatformDocumentRefusedIsMalformedAndAsksNoToken()
     {
         await using var fake = await FakePermguard.StartAsync(pki, mtls: false);
-        fake.DocumentAuthority = "permguard://localhost/global/local/audit-plane";
+        fake.DocumentAuthority = "permguard://cluster.local/global/default/audit-plane";
         var (certificate, key) = pki.CertificateFor("developer", [Developer]);
         await using var client = ClientOf(fake, "https", Credential.FromFiles(certificate, key));
         var refusal = await Assert.ThrowsAsync<Refusal>(() => client.EvaluateAsync(Ask()));
@@ -1003,9 +1003,9 @@ public sealed class CredentialTests : IDisposable
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("grpc://127.0.0.1:7443", Options())).Code);
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("https://127.0.0.1:7443", Options(null))).Code);
         Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() =>
-            new PdpClient("https://127.0.0.1:7443", Options("permguard://localhost/global/local/control-plane/local"))).Code);
+            new PdpClient("https://127.0.0.1:7443", Options("permguard://cluster.local/global/default/control-plane/local"))).Code);
         Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() =>
-            new PdpClient("https://127.0.0.1:7443", Options("permguard://localhost/global/local/data-plane/DP"))).Code);
+            new PdpClient("https://127.0.0.1:7443", Options("permguard://cluster.local/global/default/data-plane/DP"))).Code);
         Assert.Equal(Codes.Usage, Assert.Throws<Refusal>(() => new PdpClient("https://127.0.0.1:7443", new ClientOptions
         {
             Headers = new Dictionary<string, string> { ["Authorization"] = "Bearer x" },
@@ -1044,7 +1044,7 @@ public sealed class CredentialTests : IDisposable
         var platform = new PlatformPlane(fake.Platform, new TlsTrust(pki.CaFile), TimeSpan.Zero);
         var first = await platform.RecordAsync(CancellationToken.None);
         Assert.Equal((FakePermguard.AuthorityIdentifier, fake.Issuer), (first.Authority.ToString(), first.Issuer));
-        fake.DocumentAuthority = "permguard://localhost/global/other/authority-plane";
+        fake.DocumentAuthority = "permguard://cluster.local/global/other/authority-plane";
         fake.DocumentUrl = "https://ap.other.example:8443";
         Assert.Same(first, await platform.RecordAsync(CancellationToken.None));
         fake.DocumentAuthority = FakePermguard.AuthorityIdentifier;
@@ -1088,7 +1088,7 @@ public sealed class CredentialTests : IDisposable
                 Credential.FromFiles(certificate, key), new Nonce());
             Assert.NotNull(await endpoint.ExchangeCertificateAsync());
             Assert.Single(fake.Asks);
-            fake.DocumentAuthority = "permguard://localhost/global/other/authority-plane";
+            fake.DocumentAuthority = "permguard://cluster.local/global/other/authority-plane";
             fake.DocumentUrl = $"https://localhost:{((System.Net.IPEndPoint)other.LocalEndpoint).Port}";
             Assert.NotNull(await endpoint.ExchangeCertificateAsync());
             Assert.NotNull(await endpoint.ExchangeCertificateAsync());

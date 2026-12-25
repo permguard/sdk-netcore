@@ -67,7 +67,7 @@ source_of() {
 }
 
 offset="${E2E_PORT_OFFSET:-0}"
-domain="permguard://localhost/global/local"
+domain="permguard://cluster.local/global/default"
 cat > "$work/policies.cedar" <<'CEDAR'
 @alias("alice-reads")
 permit (
