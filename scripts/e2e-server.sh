@@ -5,9 +5,9 @@
 # Starts the Permguard PERMGUARD_CONTRACT pins as two all-in-one processes on loopback, one whose
 # Planes listen over TLS (config.local-tls.yml) and one over mutual TLS (config.local-mtls.yml), and
 # in each: gives the development administrator `zone-manager` on its Control Plane, makes the workload
-# `sdk` of the tenant `application`, proved by a certificate of the development CA (the Identity Source
-# `local`), with `evaluator` on every Data Plane, and publishes a ledger `e2e/policies` that permits
-# `User:alice` to `read` and nothing else. Waits
+# `sdk` of the tenant `platform`, of type `application`, proved by a certificate of the development CA
+# (the Identity Source `local`), with `evaluator` on every Data Plane, and publishes a ledger
+# `e2e/policies` that permits `User:alice` to `read` and nothing else. Waits
 # until each Data Plane serves it, writes what the end-to-end test needs to `e2e.json`, and prints the
 # directory it works in; `scripts/e2e-server.sh stop <directory>` stops both servers.
 #
@@ -67,7 +67,7 @@ source_of() {
 }
 
 offset="${E2E_PORT_OFFSET:-0}"
-domain="permguard://cluster.local/global/default"
+domain="permguard://cluster.local/global/local-region/platform"
 cat > "$work/policies.cedar" <<'CEDAR'
 @alias("alice-reads")
 permit (
@@ -134,31 +134,30 @@ prepare() {
       PERMGUARD_CREDENTIAL_CERT="$tls/$person.pem" PERMGUARD_CREDENTIAL_KEY="$tls/$person.key" \
       "$bin/permguard" "$@"
   }
-  local administrator="$domain/authority-plane/tenants/administration/identity/administrator"
-  pg administrator authority identities permissions attach administrator --tenant administration \
-    --resource "$domain/control-plane/local" --permission 'zone-manager@plane/control/*' > /dev/null
+  pg administrator authority identities permissions attach administrator \
+    --resource "$domain/control-plane/default" --permission 'zone-manager@plane/control/*' > /dev/null
   # The change revoked the administrator's tokens: none is kept.
   rm -rf "$dir/home/.permguard/cli/tokens"
   # The workload's certificate, signed by the development CA the Identity Source `local` holds: its one SAN URI
   # the workload's Permguard ID, its key P-256 PKCS#8 and its owner's alone.
-  local workload="$domain/authority-plane/tenants/application/workload/sdk"
+  local workload="$domain/identity-pool/default/workload/sdk"
   (umask 077 && openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/sdk.key" 2> /dev/null)
   openssl req -new -key "$dir/sdk.key" -subj "/CN=sdk" -out "$dir/sdk.csr" 2> /dev/null
   printf 'subjectAltName=URI:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' \
     "$workload" > "$dir/sdk.ext"
   openssl x509 -req -in "$dir/sdk.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
     -extfile "$dir/sdk.ext" -out "$dir/sdk.pem" 2> /dev/null
-  pg administrator authority identities create sdk --tenant application --source local --subject "$workload" > /dev/null
-  pg administrator authority identities permissions attach sdk --tenant application \
-    --resource "$domain/data-plane/" --permission 'evaluator@plane/data/tenant/application/profile/native/*' > /dev/null
-  PERMGUARD_CONTROL_PLANE="$domain/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
+  pg administrator authority identities create sdk --type application --source local --subject "$workload" > /dev/null
+  pg administrator authority identities permissions attach sdk \
+    --resource "$domain/data-plane/" --permission 'evaluator@plane/data/tenant/platform/profile/native/*' > /dev/null
+  PERMGUARD_CONTROL_PLANE="$domain/control-plane/default" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
     pg administrator zones create e2e > /dev/null
-  PERMGUARD_CONTROL_PLANE="$domain/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
+  PERMGUARD_CONTROL_PLANE="$domain/control-plane/default" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control" \
     pg developer ledgers create policies --zone e2e > /dev/null
   pg developer -w "$dir/ws" init policies --language cedar > /dev/null
   cp "$work/policies.cedar" "$dir/ws/cedar/policies.cedar"
-  pg developer -w "$dir/ws" remote add origin "$domain/control-plane/local" --url "$control" > /dev/null
-  local ledger="origin/tenants/application/profile/native/zones/e2e/ledgers/policies" identity
+  pg developer -w "$dir/ws" remote add origin "$domain/control-plane/default" --url "$control" > /dev/null
+  local ledger="origin/tenants/platform/profile/native/zones/e2e/ledgers/policies" identity
   identity="$(pg developer -w "$dir/ws" checkout "$ledger" 2>&1 | grep -o 'sha256:[0-9a-f]*' | head -1 || true)"
   pg developer -w "$dir/ws" checkout "$ledger" --accept-identity "$identity" > /dev/null
   pg developer -w "$dir/ws" apply -m "e2e policies" > /dev/null
@@ -168,7 +167,7 @@ prepare() {
   local request='{"zone":"e2e","ledger":"policies","subject":{"type":"User","id":"alice"},"action":{"name":"read"},"resource":{"type":"Document","id":"d"}}'
   local authorization=()
   if [[ "$name" == mtls ]]; then
-    pg developer authority token --resource "$domain/data-plane/local" --out "$dir/developer.token" > /dev/null
+    pg developer authority token --resource "$domain/data-plane/default" --out "$dir/developer.token" > /dev/null
     authorization=(-H "authorization: Bearer $(cat "$dir/developer.token")")
   fi
   for _ in $(seq 1 120); do
@@ -200,5 +199,5 @@ if [[ "$step" == all ]]; then
 fi
 tls_entry="$(prepare tls "$offset")"
 mtls_entry="$(prepare mtls "$((offset + 200))")"
-printf '{"resource": "%s", %s, %s}\n' "$domain/data-plane/local" "$tls_entry" "$mtls_entry" > "$work/e2e.json"
+printf '{"resource": "%s", %s, %s}\n' "$domain/data-plane/default" "$tls_entry" "$mtls_entry" > "$work/e2e.json"
 echo "$work"

@@ -78,7 +78,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 | Property                        | What it says                                                            |
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `EvaluateRequest(zone, ledger)` | the ledger whose policies decide, in its zone                           |
-| `Tenant`                        | the tenant the zone belongs to; `application` when left out             |
+| `Tenant`                        | the zone's tenant, `platform` or an Account ID; `platform` if left out  |
 | `Profile`                       | the profile of the ledger's manifest that selects the partitions to run |
 | `Subject`                       | who asks: a type and an id, with optional `Properties`                  |
 | `Resource`                      | what is acted on: a type and an id, with optional `Properties`          |
@@ -172,7 +172,7 @@ Each evaluation inherits what it does not set from the request.
 ```csharp
 await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
 {
-    Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    Resource = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     Credential = Credential.FromEnv(),
     Timeout = TimeSpan.FromSeconds(5),
 });
@@ -241,7 +241,7 @@ On Windows the owner-only rule is the file's access list: the Java and .NET SDKs
 // PERMGUARD_CREDENTIAL_KEY=/etc/orders/permguard/orders.key
 await using var client = new Client("grpcs://dp-01.billing.acme.internal:7443", new ClientOptions
 {
-    Resource = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01",
+    Resource = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01",
     Credential = Credential.FromEnv(),
 });
 ```
@@ -314,20 +314,35 @@ The client sends what `TokenAsync` returns only when it is bound as asked: a `To
 
 ## Identifiers, references and selectors
 
-`Identifier`, `IdentifierPrefix` and `Reference` read and write Permguard's workload identifiers, their prefixes and the references to what a Plane holds, in their one canonical form; `PlaneResource` and `Selector` the resources and selectors of a token's `authorization_details`.
+`Identifier`, `IdentifierPrefix` and `Reference` read and write Permguard IDs, their prefixes and the references to what a Plane holds, in their one canonical form; `PlaneResource` and `Selector` the resources and selectors of a token's `authorization_details`.
+A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant, always the fourth segment, is `platform` or an Account ID of 16 digits, and the kind the fifth.
+Any other spelling is refused `invalid_argument`, and the refusal says why, `refusal.IdentifierReason`, by the token Permguard names it by, such as `no_tenant` for a text of the form before Permguard IDs.
 A Control or Data Plane's zone and ledger are always in the native resource profile, `profile/native`: another profile, `profile/*`, or none where a zone follows is refused, `invalid_argument` for a reference or a resource and `invalid_selector` for a selector.
 
 ```csharp
-var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/control-plane/billing");
-var ledger = Reference.Of(billing, "application", "delivery", "release-pipeline", "main");
-// permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline@main
-var selector = Selector.Native("data", "application");
-// plane/data/tenant/application/profile/native/*
-var covered = selector.Covers(PlaneResource.OfZone("data", "application", "0198f2aa-0000-7000-8000-000000000010"));
+var billing = Identifier.Parse("permguard://acme.com/global/eu-west-1/platform/control-plane/billing");
+var ledger = Reference.Of(billing, Tenant.Platform, "delivery", "release-pipeline", "main");
+// permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main
+var selector = Selector.Native("data", "platform");
+// plane/data/tenant/platform/profile/native/*
+var covered = selector.Covers(PlaneResource.OfZone("data", "platform", "0198f2aa-0000-7000-8000-000000000010"));
 ```
 
-A principal is `identity`, a person, or `workload`, a tenant's automation: `permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing`; any other principal is refused.
-They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `selectors.json`, as every Permguard SDK does.
+The parts of an identifier are typed: its `Scope`, `{org}/{partition}/{region}`, its `Tenant`, its `Kind`, its `Name`, and below an identity pool its `ObjectKind` and its id.
+A name is a UUID v7 or a chosen name, `[a-z0-9]`, then `[a-z0-9-]`, 1 to 63 characters, ending with a letter or a digit; a server generates a resource's name, so the SDK reads names and makes none.
+A singleton, the Platform, Authority or Tenant Plane, has no name; every other kind always has one, `default` in the configurations Permguard ships.
+The constructors check what the parser checks, and an identifier maps to its SPIFFE ID and back:
+
+```csharp
+var scope = new Scope("acme.com", "global", "eu-west-1");
+var workload = Identifier.PoolObject(scope, Tenant.Platform, Name.Parse("default"), ObjectKind.Workload, Name.Parse("billing"));
+// permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
+var spiffe = Identifier.Instance(scope, Tenant.Platform, Kind.ControlPlane, Name.Parse("default")).ToSpiffe();
+// spiffe://acme.com/global/eu-west-1/platform/control-plane/default
+```
+
+An identity pool holds identities, workloads, applications and Identity Sources, and the object kinds of Permguard Enterprise, which the parser reads too.
+They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `selectors.json`, as every Permguard SDK does: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, and every construction.
 
 ## Compatibility
 
@@ -354,7 +369,7 @@ dotnet pack Permguard/Permguard.csproj --configuration Release
 
 The tests host in-process gRPC and HTTPS servers, a fake Platform, Authority and Data Plane among them, so they need the ASP.NET Core 8 runtime (`Microsoft.AspNetCore.App` 8.x) beside the .NET 8 SDK; on a machine with only a newer runtime, `DOTNET_ROLL_FORWARD=Major` runs them on it.
 `Permguard/Grpc/pdp.proto` is the canonical contract of the Permguard `PERMGUARD_CONTRACT` names, with the C# namespace option added, and `contracts/` holds its stable codes and shared vectors; `bash scripts/check-contract.sh Permguard/Grpc/pdp.proto` checks them, from GitHub or, with `PERMGUARD_SOURCE` naming a Permguard checkout, from its history.
-`bash scripts/e2e-server.sh` starts that Permguard twice, over TLS and over mutual TLS, each serving a ledger the end-to-end tests ask and a workload, `…/tenants/application/workload/sdk`, its certificate signed by the development CA, made with the CLI's `permguard authority identities` commands, and prints the directory it works in (`E2E_DIR=<directory> dotnet test Permguard.Tests/Permguard.Tests.csproj --filter Category=E2E`); without `E2E_DIR` the tests are skipped, and `E2E_PORT_OFFSET` moves the servers' ports when another server holds them.
+`bash scripts/e2e-server.sh` starts that Permguard twice, over TLS and over mutual TLS, each serving a ledger the end-to-end tests ask and a workload, `…/platform/identity-pool/default/workload/sdk`, its certificate signed by the development CA, made with the CLI's `permguard authority identities` commands, and prints the directory it works in (`E2E_DIR=<directory> dotnet test Permguard.Tests/Permguard.Tests.csproj --filter Category=E2E`); without `E2E_DIR` the tests are skipped, and `E2E_PORT_OFFSET` moves the servers' ports when another server holds them.
 A pin that is a commit has no release to download: `PERMGUARD_BIN` names the directory of `permguard-all-in-one` and `permguard` built from it, as CI builds them.
 The project's version is a placeholder, `0.0.0`: a release takes its version from its tag, so the version to install is the latest on NuGet.
 
