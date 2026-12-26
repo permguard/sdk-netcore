@@ -157,11 +157,14 @@ public sealed class ContractTests
         Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, null, "orphan")).Code);
         Assert.Equal(Codes.InvalidArgument,
             Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery", null, "main")).Code);
-        // A part that would read back as another part is refused, never read as the part it names.
-        Assert.Equal(PermguardIdReason.CatalogName,
-            Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery/ledgers/x")).PermguardIdReason);
-        Assert.Equal(PermguardIdReason.CatalogName,
-            Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery", "x@main")).PermguardIdReason);
+        // A part that would read back as another part is refused, never read as the part it names. Each part is a
+        // valid name, so the text written from them is a valid reference: only reading each part back refuses it.
+        var zoneWithLedger = Assert.Throws<Refusal>(
+            () => Reference.Of(billing, Tenant.Platform, "delivery/ledgers/release-pipeline"));
+        Assert.Equal((Codes.InvalidArgument, PermguardIdReason.CatalogName), (zoneWithLedger.Code, zoneWithLedger.PermguardIdReason));
+        var ledgerWithRef = Assert.Throws<Refusal>(
+            () => Reference.Of(billing, Tenant.Platform, "delivery", "release-pipeline@main"));
+        Assert.Equal((Codes.InvalidArgument, PermguardIdReason.CatalogName), (ledgerWithRef.Code, ledgerWithRef.PermguardIdReason));
     }
 
     /// <summary>What a prefix constructor makes of its parts is exactly the vectors' text, and it refuses what the crate refuses.</summary>
