@@ -261,6 +261,10 @@ public sealed class PermguardId : IEquatable<PermguardId>
 /// such as <c>permguard://acme.com/global/eu-west-1/platform/control-plane/</c>, which covers every Control Plane of
 /// <c>platform</c>. It covers the identifiers strictly below it, segment by segment, never part of a name; its fourth
 /// segment, when present, is a tenant, its fifth a kind, and it covers at least one identifier. <c>*</c> is refused.
+/// A prefix is built from typed parts, never written by hand: <see cref="ForScope"/>, <see cref="ForTenant"/>,
+/// <see cref="ForInstances"/>, <see cref="ForPool"/> and <see cref="ForPoolObjects"/> write its canonical text, so that
+/// <c>PermguardIdPrefix.ForInstances(scope, Tenant.Platform, Kind.ControlPlane)</c> is
+/// <c>permguard://acme.com/global/eu-west-1/platform/control-plane/</c>.
 /// </summary>
 public sealed class PermguardIdPrefix : IEquatable<PermguardIdPrefix>
 {
@@ -280,6 +284,90 @@ public sealed class PermguardIdPrefix : IEquatable<PermguardIdPrefix>
     public string Partition { get; }
     /// <summary>The segments after the partition: the region, the tenant, the kind, the pool and the object kind, as far as it reaches.</summary>
     public IReadOnlyList<string> Segments { get; }
+    /// <summary>The region, the first segment after the partition; <c>null</c> when the prefix stops before it.</summary>
+    public string? Region => Segments.Count > 0 ? Segments[0] : null;
+    /// <summary>The tenant, the fourth segment; <c>null</c> when the prefix stops before it, and so covers every tenant.</summary>
+    public Tenant? Tenant => Segments.Count > 1 ? Permguard.Tenant.Of(Segments[1]) : null;
+    /// <summary>The kind every identifier it covers is of, the fifth segment; <c>null</c> when the prefix stops before it.</summary>
+    public Kind? Kind => Segments.Count > 2 ? Permguard.Kind.Of(Segments[2]) : null;
+    /// <summary>The pool every identifier it covers lies in; <c>null</c> unless the prefix reaches below <c>identity-pool/</c>.</summary>
+    public Name? Pool => Kind == Permguard.Kind.IdentityPool && Segments.Count > 3 ? Name.Read(Segments[3]) : null;
+    /// <summary>
+    /// The object kind every identifier it covers is of; <c>null</c> unless the prefix reaches below
+    /// <c>identity-pool/{pool}/</c>.
+    /// </summary>
+    public ObjectKind? ObjectKind =>
+        Kind == Permguard.Kind.IdentityPool && Segments.Count > 4 ? Permguard.ObjectKind.Of(Segments[4]) : null;
+
+    /// <summary>Every identifier created in <paramref name="scope"/>: <c>…/{region}/</c>.</summary>
+    public static PermguardIdPrefix ForScope(Scope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return Write(scope);
+    }
+
+    /// <summary>Every identifier of <paramref name="tenant"/> in <paramref name="scope"/>: <c>…/{region}/{tenant}/</c>.</summary>
+    public static PermguardIdPrefix ForTenant(Scope scope, Tenant tenant)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(tenant);
+        return Write(scope, tenant.ToString());
+    }
+
+    /// <summary>
+    /// Every instance of <paramref name="kind"/> of <paramref name="tenant"/>: <c>…/{tenant}/{kind}/</c>, such as every
+    /// Control Plane. Refused <c>invalid_argument</c> for a singleton, below which nothing lies
+    /// (<see cref="PermguardIdReason.CoversNothing"/>), and for a kind only <c>platform</c> has under an Account ID
+    /// (<see cref="PermguardIdReason.PlatformKind"/>).
+    /// </summary>
+    public static PermguardIdPrefix ForInstances(Scope scope, Tenant tenant, Kind kind)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(kind);
+        var prefix = Write(scope, tenant.ToString(), kind.Text);
+        try
+        {
+            Grammar.KindOf(kind.Text, tenant);
+            Grammar.Check(kind.Naming == KindNaming.Always, PermguardIdReason.CoversNothing);
+            return prefix;
+        }
+        catch (Grammar.Invalid invalid)
+        {
+            throw Grammar.Refused("a prefix", prefix.text, invalid.Reason);
+        }
+    }
+
+    /// <summary>Every object of the pool <paramref name="pool"/> of <paramref name="tenant"/>: <c>…/identity-pool/{pool}/</c>.</summary>
+    public static PermguardIdPrefix ForPool(Scope scope, Tenant tenant, Name pool)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(pool);
+        return Write(scope, tenant.ToString(), Permguard.Kind.IdentityPool.Text, pool.ToString());
+    }
+
+    /// <summary>
+    /// Every object of kind <paramref name="objectKind"/> of the pool <paramref name="pool"/>:
+    /// <c>…/identity-pool/{pool}/{object-kind}/</c>.
+    /// </summary>
+    public static PermguardIdPrefix ForPoolObjects(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(tenant);
+        ArgumentNullException.ThrowIfNull(pool);
+        ArgumentNullException.ThrowIfNull(objectKind);
+        return Write(scope, tenant.ToString(), Permguard.Kind.IdentityPool.Text, pool.ToString(), objectKind.Text);
+    }
+
+    /// <summary>The prefix of <paramref name="scope"/> and the segments after its region, each already checked.</summary>
+    private static PermguardIdPrefix Write(Scope scope, params string[] after)
+    {
+        string[] segments = [scope.Region, .. after];
+        var text = new StringBuilder(PermguardId.Scheme).Append(scope.Org).Append('/').Append(scope.Partition).Append('/');
+        foreach (var segment in segments) text.Append(segment).Append('/');
+        return new PermguardIdPrefix(text.ToString(), scope.Org, scope.Partition, segments);
+    }
 
     /// <summary>The prefix <paramref name="text"/> names, or a refusal <c>validation</c>/<c>invalid_argument</c>.</summary>
     public static PermguardIdPrefix Parse(string text)
@@ -430,14 +518,21 @@ public sealed class Reference
     /// <summary>
     /// The reference to <paramref name="tenant"/> on <paramref name="plane"/>, and below it, in the native form, its
     /// <paramref name="zone"/>, the zone's <paramref name="ledger"/> and the ledger's <paramref name="ref"/>: refused
-    /// as <see cref="Parse"/> refuses the text it writes.
+    /// as <see cref="Parse"/> refuses the text it writes, and <see cref="PermguardIdReason.CatalogName"/> or
+    /// <see cref="PermguardIdReason.RefName"/> for a part that would read back as another part.
     /// </summary>
     public static Reference Of(PermguardId plane, Tenant tenant, string? zone = null, string? ledger = null,
         string? @ref = null)
     {
         ArgumentNullException.ThrowIfNull(plane);
         ArgumentNullException.ThrowIfNull(tenant);
-        return Parse(Write(plane, tenant, zone, ledger, @ref));
+        var text = Write(plane, tenant, zone, ledger, @ref);
+        var reference = Parse(text);
+        // A part holding `/` or `@` could be read as another part: each part is read back as given.
+        var catalog = reference.Zone == zone && reference.Ledger == ledger;
+        if (!catalog || reference.Ref != @ref)
+            throw Grammar.Refused("a reference", text, catalog ? PermguardIdReason.RefName : PermguardIdReason.CatalogName);
+        return reference;
     }
 
     /// <summary>The reference whose Plane is <paramref name="plane"/> and whose text after it is <paramref name="below"/>, <c>/</c> first.</summary>

@@ -10,8 +10,9 @@ namespace Permguard.Tests;
 /// <summary>
 /// The SDK against Permguard's shared contract, the copies under <c>contracts/</c> that
 /// <c>scripts/check-contract.sh</c> proves to be those of the Permguard commit PERMGUARD_CONTRACT pins: the names,
-/// identifiers, prefixes, references, SPIFFE IDs and constructions of <c>identifiers.json</c>, each refusal with its
-/// reason, the resources and selectors of <c>selectors.json</c>, and the stable codes of <c>codes.json</c>.
+/// identifiers, prefixes, references, SPIFFE IDs, constructions, prefix constructions and generated names of
+/// <c>identifiers.json</c>, each refusal with its reason, the resources and selectors of <c>selectors.json</c>, and the
+/// stable codes of <c>codes.json</c>.
 /// </summary>
 public sealed class ContractTests
 {
@@ -113,6 +114,14 @@ public sealed class ContractTests
             Assert.Equal((Text(item, "org"), Text(item, "partition")), (prefix.Org, prefix.Partition));
             Assert.Equal(Strings(item.GetProperty("segments")), prefix.Segments);
             Assert.Equal(text, prefix.ToString());
+            // The accessors read the segments at their fixed positions, absent where the prefix stops before them.
+            var segments = Strings(item.GetProperty("segments")).ToList();
+            string? At(int index) => segments.Count > index ? segments[index] : null;
+            var pool = At(2) == "identity-pool";
+            Assert.Equal(
+                (text, At(0), At(1), At(2), pool ? At(3) : null, pool ? At(4) : null),
+                (text, prefix.Region, prefix.Tenant?.ToString(), prefix.Kind?.ToString(), prefix.Pool?.ToString(),
+                    prefix.ObjectKind?.ToString()));
             foreach (var covered in item.GetProperty("covers").EnumerateArray())
                 Assert.True(prefix.Covers(PermguardId.Parse(covered.GetString()!)), $"{text} covers {covered}");
             foreach (var other in item.GetProperty("covers_not").EnumerateArray())
@@ -146,6 +155,79 @@ public sealed class ContractTests
             "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main",
             Reference.Of(billing, Tenant.Platform, "delivery", "release-pipeline", "main").ToString());
         Assert.Equal(Codes.InvalidArgument, Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, null, "orphan")).Code);
+        Assert.Equal(Codes.InvalidArgument,
+            Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery", null, "main")).Code);
+        // A part that would read back as another part is refused, never read as the part it names.
+        Assert.Equal(PermguardIdReason.CatalogName,
+            Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery/ledgers/x")).PermguardIdReason);
+        Assert.Equal(PermguardIdReason.CatalogName,
+            Assert.Throws<Refusal>(() => Reference.Of(billing, Tenant.Platform, "delivery", "x@main")).PermguardIdReason);
+    }
+
+    /// <summary>What a prefix constructor makes of its parts is exactly the vectors' text, and it refuses what the crate refuses.</summary>
+    [Fact]
+    public void PrefixConstructorsWriteTheVectorsText()
+    {
+        var construction = Contract("vectors/identifiers.json").GetProperty("prefix_construction");
+        var at = construction.GetProperty("scope");
+        var scope = new Scope(Text(at, "org")!, Text(at, "partition")!, Text(at, "region")!);
+        var accepted = Items(construction.GetProperty("accepted"));
+        Assert.NotEmpty(accepted);
+        foreach (var item in accepted)
+        {
+            var made = ConstructPrefix(scope, item);
+            Assert.Equal(Text(item, "text"), made.ToString());
+            Assert.Equal(PermguardIdPrefix.Parse(Text(item, "text")!), made);
+            string? Field(string name) => item.TryGetProperty(name, out var value) ? value.GetString() : null;
+            Assert.Equal(
+                (item.ToString(), scope.Region, Field("tenant"), Field("kind") ?? (Field("pool") is null ? null : "identity-pool"),
+                    Field("pool"), Field("object_kind")),
+                (item.ToString(), made.Region, made.Tenant?.ToString(), made.Kind?.ToString(), made.Pool?.ToString(),
+                    made.ObjectKind?.ToString()));
+        }
+        var refused = Items(construction.GetProperty("refused"));
+        Assert.NotEmpty(refused);
+        foreach (var item in refused)
+        {
+            var refusal = Assert.Throws<Refusal>(() => ConstructPrefix(scope, item));
+            Assert.Equal((item.ToString(), "validation", Text(item, "code"), Text(item, "reason")),
+                (item.ToString(), refusal.ErrorClass, refusal.Code, refusal.PermguardIdReason?.Token));
+        }
+    }
+
+    /// <summary>What the prefix constructor a vector names makes of its parts, each read by its own parser.</summary>
+    private static PermguardIdPrefix ConstructPrefix(Scope scope, JsonElement item)
+    {
+        Tenant TenantOf() => Tenant.Parse(Text(item, "tenant")!);
+        Name PoolOf() => Name.Parse(Text(item, "pool")!);
+        return Text(item, "constructor") switch
+        {
+            "for_scope" => PermguardIdPrefix.ForScope(scope),
+            "for_tenant" => PermguardIdPrefix.ForTenant(scope, TenantOf()),
+            "for_instances" => PermguardIdPrefix.ForInstances(scope, TenantOf(),
+                Kind.All.Single(kind => kind.Text == Text(item, "kind"))),
+            "for_pool" => PermguardIdPrefix.ForPool(scope, TenantOf(), PoolOf()),
+            "for_pool_objects" => PermguardIdPrefix.ForPoolObjects(scope, TenantOf(), PoolOf(),
+                ObjectKind.All.Single(kind => kind.Text == Text(item, "object_kind"))),
+            var other => throw new InvalidOperationException($"{other} is no prefix constructor"),
+        };
+    }
+
+    /// <summary>
+    /// The SDK generates no name, a server does (D-020): every name <c>Name::generate_v7</c> makes is read as a UUID v7
+    /// and written back as it is.
+    /// </summary>
+    [Fact]
+    public void GeneratedNamesAreReadAsWritten()
+    {
+        var generated = Items(Contract("vectors/identifiers.json").GetProperty("uuid_v7"));
+        Assert.NotEmpty(generated);
+        foreach (var item in generated)
+        {
+            var text = Text(item, "text")!;
+            var name = Name.Parse(text);
+            Assert.Equal((text, true), (name.ToString(), name.IsUuid));
+        }
     }
 
     /// <summary>What a constructor makes of its parts is what the parser reads, and it refuses what the parser refuses.</summary>

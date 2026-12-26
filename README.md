@@ -341,8 +341,19 @@ var spiffe = PermguardId.Instance(scope, Tenant.Platform, Kind.ControlPlane, Nam
 // spiffe://acme.com/global/eu-west-1/platform/control-plane/default
 ```
 
+A prefix is built from the same typed parts, never written by hand.
+`PermguardIdPrefix.ForScope`, `ForTenant`, `ForInstances`, `ForPool` and `ForPoolObjects` write its canonical text, and `ForInstances` refuses a singleton, below which nothing lies, and a kind only `platform` has under an Account ID.
+A prefix reads back as its parts, `Region`, `Tenant`, `Kind`, `Pool` and `ObjectKind`, each `null` where the prefix stops before it.
+`Reference.Of` refuses what `Reference.Parse` refuses of the text it writes, and a zone, ledger or ref that would read back as another part:
+
+```csharp
+var everyControlPlane = PermguardIdPrefix.ForInstances(scope, Tenant.Platform, Kind.ControlPlane);
+// permguard://acme.com/global/eu-west-1/platform/control-plane/
+var covers = everyControlPlane.Covers(billing);
+```
+
 An identity pool holds identities, workloads, applications and Identity Sources, and the object kinds of Permguard Enterprise, which the parser reads too.
-They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `selectors.json`, as every Permguard SDK does: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, and every construction.
+They read Permguard's shared vectors, `contracts/vectors/identifiers.json` and `selectors.json`, as every Permguard SDK does: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, every construction of an identifier and of a prefix, and every name a server generates, read as written.
 
 ## Compatibility
 
